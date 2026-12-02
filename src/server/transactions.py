@@ -179,9 +179,14 @@ async def search_transactions(
 ) -> str:
     """Search transactions by text across payee, memo, and category fields.
 
+    Split transactions match when the text is on the parent or on any of its
+    subtransactions. The whole split is returned, and amount filters apply to
+    the parent's total.
+
     Args:
         plan_id: The plan ID (use list_plans to find available IDs)
-        query: Text to search for (case-insensitive, matches payee, memo, and category)
+        query: Text to search for (case-insensitive, matches payee, memo, and category,
+            including those of a split's subtransactions)
         since_date: Only search transactions on or after this date (YYYY-MM-DD)
         amount_min: Minimum amount in dollars (e.g. -100.00). Filters by absolute value if both min and max are positive, otherwise by raw value.
         amount_max: Maximum amount in dollars (e.g. -10.00)
@@ -194,8 +199,11 @@ async def search_transactions(
 
     matches = []
     for t in transactions:
-        fields = [t.payee_name or "", t.memo or "", t.category_name or ""]
-        if not any(q in f.lower() for f in fields):
+        fields = [t.payee_name, t.memo, t.category_name]
+        for sub in t.subtransactions:
+            if not sub.deleted:
+                fields += [sub.payee_name, sub.memo, sub.category_name]
+        if not any(f and q in f.lower() for f in fields):
             continue
 
         use_abs = (
