@@ -24,17 +24,28 @@ import Layout from '../layouts/Layout.astro';
           <div class="bg-[#141414] border border-white/5 rounded-xl p-6 fade-in opacity-0 translate-y-4 transition-all duration-700">
             <h3 class="text-sm font-semibold text-amber-400 mb-2">Windows: MCP server not loading / config not found</h3>
             <p class="text-gray-400 text-sm mb-2">
-              Claude Desktop on Windows uses MSIX packaging, which redirects the config file to a different path than what the "Edit Config" button shows. This is a <a href="https://github.com/anthropics/claude-code/issues/26073" target="_blank" rel="noopener" class="text-cyan-400 hover:underline">known bug</a>.
+              Claude Desktop on Windows is a Microsoft Store (MSIX) app, and the config file it actually reads isn't always the one the "Edit Config" button opens, or the one in <code class="text-cyan-400/80">%APPDATA%\Claude</code>. The current version keeps its data here:<br />
+              <code class="text-cyan-400/80 text-xs break-all">%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude_desktop_config.json</code>
+            </p>
+            <p class="text-gray-400 text-sm mb-2">
+              Older versions used:<br />
+              <code class="text-cyan-400/80 text-xs break-all">%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json</code>
             </p>
             <p class="text-gray-400 text-sm">
-              Edit the config file at this path instead:<br />
-              <code class="text-cyan-400/80 text-xs break-all">%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json</code>
+              Edit the first one that exists. Claude rewrites this file while it runs, so fully quit it from the system tray before editing, then reopen it.
             </p>
           </div>
           <div class="bg-[#141414] border border-white/5 rounded-xl p-6 fade-in opacity-0 translate-y-4 transition-all duration-700">
             <h3 class="text-sm font-semibold text-amber-400 mb-2">Windows: "Application Control policy has blocked this file"</h3>
+            <p class="text-gray-400 text-sm mb-2">
+              Windows 11's Smart App Control is blocking <code class="text-cyan-400/80">mcp-ynab.exe</code>, a small launcher uv creates when it installs the server. The launcher is unsigned, so Windows blocks it, and the notification keeps coming back because your AI app retries. Updating uv doesn't help, because uv itself isn't the file being blocked.
+            </p>
+            <p class="text-gray-400 text-sm mb-2">
+              Start the server through Python instead, which isn't blocked. In your config, change the <code class="text-cyan-400/80">args</code> to:<br />
+              <code class="text-cyan-400/80 text-xs break-all">["tool", "run", "--from", "mcp-ynab", "python", "-m", "src.server"]</code>
+            </p>
             <p class="text-gray-400 text-sm">
-              Update uv by running <code class="text-cyan-400/80">uv self update</code> in your terminal, then restart Claude Desktop. Newer versions of uv include signed binaries that resolve this.
+              Then restart your AI app. The <a href="/setup" class="text-cyan-400 hover:underline">setup page</a> has copy-ready versions for each app. Don't turn Smart App Control off: Windows can't turn it back on without a reinstall.
             </p>
           </div>
         </div>

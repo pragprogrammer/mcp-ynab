@@ -25,6 +25,11 @@ const platforms = [
     note: 'Replace your-api-key-here with your YNAB personal access token.',
   },
 ];
+
+// Windows 11 Smart App Control blocks the unsigned mcp-ynab.exe launcher uv
+// creates. Starting the server through Python skips that launcher.
+const windowsArgs = `"args": ["tool", "run", "--from", "mcp-ynab", "python", "-m", "src.server"],`;
+const windowsClaudeCode = `claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","--from","mcp-ynab","python","-m","src.server"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'`;
 ---
 
 <Layout title="Setup — YNAB MCP Server" description="Install and configure mcp-ynab in three steps. No server to host, no account to create.">
@@ -125,6 +130,25 @@ const platforms = [
           ))}
         </div>
 
+        <!-- Windows Smart App Control -->
+        <div class="mt-4 border border-amber-400/20 rounded-xl bg-amber-400/5 p-5 text-sm">
+          <h4 class="text-amber-400 font-semibold mb-2">On Windows 11? Use this instead if the server is blocked</h4>
+          <p class="text-gray-400 mb-3">
+            If Windows shows <span class="text-gray-200">"An Application Control policy has blocked this file"</span> for <code class="text-gray-300">mcp-ynab.exe</code>, Smart App Control is blocking the small launcher uv creates. It keeps popping up because your AI app keeps retrying. Start the server through Python instead, which isn't blocked:
+          </p>
+          <p class="text-xs text-gray-500 mb-1">Claude Desktop / ChatGPT: replace the <code class="text-gray-300">args</code> line with</p>
+          <div class="relative mb-3">
+            <pre class="bg-[#0a0a0a] border border-white/5 rounded-lg px-4 py-2.5 font-mono text-xs text-gray-300 overflow-x-auto">{windowsArgs}</pre>
+            <CopyButton code={windowsArgs} />
+          </div>
+          <p class="text-xs text-gray-500 mb-1">Claude Code:</p>
+          <div class="relative">
+            <pre class="bg-[#0a0a0a] border border-white/5 rounded-lg px-4 py-2.5 font-mono text-xs text-gray-300 overflow-x-auto">{windowsClaudeCode}</pre>
+            <CopyButton code={windowsClaudeCode} />
+          </div>
+          <p class="text-xs text-gray-500 mt-3">Don't turn Smart App Control off to fix this. Windows can't turn it back on without a reinstall.</p>
+        </div>
+
         <!-- Config file locations -->
         <details class="mt-4 border border-white/5 rounded-xl bg-[#141414] overflow-hidden">
           <summary class="px-5 py-3 text-sm text-gray-400 cursor-pointer hover:text-gray-200 transition-colors select-none">Config file locations</summary>
@@ -132,8 +156,9 @@ const platforms = [
             <div>
               <h4 class="text-cyan-400 font-semibold mb-1">Claude Desktop (JSON)</h4>
               <p class="text-gray-500 text-xs">macOS: <code class="text-gray-300">~/Library/Application Support/Claude/claude_desktop_config.json</code></p>
-              <p class="text-gray-500 text-xs">Windows: <code class="text-gray-300">%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json</code></p>
-              <p class="text-amber-400/60 text-xs mt-1">Note: The "Edit Config" button in Claude opens the wrong path on Windows (<a href="https://github.com/anthropics/claude-code/issues/26073" target="_blank" rel="noopener" class="hover:underline">known bug</a>)</p>
+              <p class="text-gray-500 text-xs">Windows (current version): <code class="text-gray-300">%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude_desktop_config.json</code></p>
+              <p class="text-gray-500 text-xs">Windows (older versions): <code class="text-gray-300">%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json</code></p>
+              <p class="text-amber-400/60 text-xs mt-1">Note: On Windows, the "Edit Config" button and <code>%APPDATA%\Claude</code> may not be the file Claude actually reads. Edit the first path above that exists, then fully quit Claude from the system tray and reopen it.</p>
             </div>
             <div>
               <h4 class="text-cyan-400 font-semibold mb-1">Claude Code (CLI)</h4>
