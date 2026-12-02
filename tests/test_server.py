@@ -18,6 +18,7 @@ from src.models import (
     MonthSummary,
     Payee,
     ScheduledTransaction,
+    Subtransaction,
     Transaction,
     User,
 )
@@ -675,6 +676,55 @@ class TestSearchTransactions:
         ))
         assert len(result) == 1
         assert result[0]["amount"] == -5.0
+
+    @staticmethod
+    def _split(**sub_fields) -> Transaction:
+        """A split whose only match target is a field on its first subtransaction."""
+        return _make_transaction(
+            id="split-1", payee_name="Costco", memo=None, category_name="Split",
+            subtransactions=[
+                Subtransaction(id="sub-1", transaction_id="split-1", amount=-20000, **sub_fields),
+                Subtransaction(id="sub-2", transaction_id="split-1", amount=-30250,
+                               category_name="Household"),
+            ],
+        )
+
+    @pytest.mark.asyncio
+    async def test_matches_subtransaction_category(self, mock_cache):
+        from src.server import search_transactions
+
+        mock_cache.get_transactions = AsyncMock(return_value=[
+            self._split(category_name="Groceries"),
+            _make_transaction(id="t2", payee_name="Target", category_name="Shopping"),
+        ])
+        result = json.loads(await search_transactions(plan_id="bud-1", query="groceries"))
+        assert [r["id"] for r in result] == ["split-1"]
+
+    @pytest.mark.asyncio
+    async def test_matches_subtransaction_memo(self, mock_cache):
+        from src.server import search_transactions
+
+        mock_cache.get_transactions = AsyncMock(return_value=[self._split(memo="birthday cake")])
+        result = json.loads(await search_transactions(plan_id="bud-1", query="birthday"))
+        assert [r["id"] for r in result] == ["split-1"]
+
+    @pytest.mark.asyncio
+    async def test_matches_subtransaction_payee(self, mock_cache):
+        from src.server import search_transactions
+
+        mock_cache.get_transactions = AsyncMock(return_value=[self._split(payee_name="Pharmacy")])
+        result = json.loads(await search_transactions(plan_id="bud-1", query="pharm"))
+        assert [r["id"] for r in result] == ["split-1"]
+
+    @pytest.mark.asyncio
+    async def test_ignores_deleted_subtransaction(self, mock_cache):
+        from src.server import search_transactions
+
+        mock_cache.get_transactions = AsyncMock(return_value=[
+            self._split(category_name="Groceries", deleted=True),
+        ])
+        result = json.loads(await search_transactions(plan_id="bud-1", query="groceries"))
+        assert result == []
 
     @pytest.mark.asyncio
     async def test_no_results(self, mock_cache):
