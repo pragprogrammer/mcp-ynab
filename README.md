@@ -49,6 +49,30 @@ claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["t
 
 See [mcp-ynab.com](https://mcp-ynab.com) for config file locations and troubleshooting.
 
+### Windows: "An Application Control policy has blocked this file"
+
+On Windows 11 with Smart App Control turned on, the server can fail to start
+and Windows shows a notification that `mcp-ynab.exe` was blocked. That exe is a
+small launcher uv creates when it installs the package. It is unsigned, so Smart
+App Control blocks it. Your MCP client retries, so the notification keeps coming
+back.
+
+The fix is to start the server through Python instead of the launcher. Python
+itself is not blocked. Replace the `args` in your config with:
+
+```json
+"args": ["tool", "run", "--from", "mcp-ynab", "python", "-m", "src.server"]
+```
+
+For Claude Code:
+
+```bash
+claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","--from","mcp-ynab","python","-m","src.server"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'
+```
+
+Turning Smart App Control off is not recommended: Windows cannot turn it back on
+without a reinstall.
+
 ## Available Tools
 
 | Group | Tools |
@@ -77,7 +101,7 @@ See [FIELDS.md](./FIELDS.md) for per-model defaults and override examples.
 # Install dependencies
 uv sync
 
-# Run tests
+# Run tests (on Windows with Smart App Control, use: uv run python -m pytest)
 uv run pytest
 
 # Run server standalone
