@@ -10,7 +10,8 @@ from src.ynab_client import YNABError
 logger = logging.getLogger(__name__)
 
 
-def _is_retryable(exc: Exception) -> bool:
+def is_retryable(exc: Exception) -> bool:
+    """True for transient failures: network errors, 429 and 5xx responses."""
     if isinstance(exc, httpx.RequestError):
         return True
     if isinstance(exc, httpx.HTTPStatusError):
@@ -38,7 +39,7 @@ class RetryWithFallback:
                 return await api_call()
             except Exception as exc:
                 last_exc = exc
-                if not _is_retryable(exc):
+                if not is_retryable(exc):
                     raise
                 if attempt < self.max_attempts - 1:
                     delay = min(self.base_delay * (2 ** attempt), self.max_delay)
