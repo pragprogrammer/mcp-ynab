@@ -23,9 +23,9 @@ jobs:
         # lowest-direct: proves the floors we declare are actually installable.
         resolution: [highest, lowest-direct]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.1
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: python scripts/smoke_test.py --resolution ${{ matrix.resolution }}
@@ -37,7 +37,7 @@ jobs:
     permissions:
       issues: write
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@v9
         with:
           script: |
             const title = 'Dependency canary failed';
