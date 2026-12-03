@@ -10,7 +10,7 @@ const platforms = [
   "mcpServers": {
     "ynab": {
       "command": "uv",
-      "args": ["tool", "run", "mcp-ynab"],
+      "args": ["tool", "run", "mcp-ynab@latest"],
       "env": {
         "YNAB_API_KEY": "your-api-key-here"
       }
@@ -21,15 +21,15 @@ const platforms = [
   {
     id: 'claude-code',
     name: 'Claude Code',
-    config: `claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","mcp-ynab"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'`,
+    config: `claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","mcp-ynab@latest"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'`,
     note: 'Replace your-api-key-here with your YNAB personal access token.',
   },
 ];
 
 // Windows 11 Smart App Control blocks the unsigned mcp-ynab.exe launcher uv
 // creates. Starting the server through Python skips that launcher.
-const windowsArgs = `"args": ["tool", "run", "--from", "mcp-ynab", "python", "-m", "src.server"],`;
-const windowsClaudeCode = `claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","--from","mcp-ynab","python","-m","src.server"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'`;
+const windowsArgs = `"args": ["tool", "run", "--from", "mcp-ynab@latest", "python", "-m", "src.server"],`;
+const windowsClaudeCode = `claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","--from","mcp-ynab@latest","python","-m","src.server"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'`;
 ---
 
 <Layout title="Setup — YNAB MCP Server" description="Install and configure mcp-ynab in three steps. No server to host, no account to create.">
@@ -129,6 +129,11 @@ const windowsClaudeCode = `claude mcp add-json ynab --scope user '{"type":"stdio
             </div>
           ))}
         </div>
+
+        <!-- Staying up to date -->
+        <p class="mt-3 text-xs text-gray-500">
+          <code class="text-gray-300">@latest</code> keeps you on the newest release: uv checks for an update each time your AI app starts the server. Without it, uv keeps using the version it installed first and never updates.
+        </p>
 
         <!-- Windows Smart App Control -->
         <div class="mt-4 border border-amber-400/20 rounded-xl bg-amber-400/5 p-5 text-sm">

@@ -16,10 +16,12 @@ An MCP server that connects AI assistants to your [YNAB](https://www.ynab.com/) 
 ## Quick Start
 
 ```
-uv tool run mcp-ynab
+uv tool run mcp-ynab@latest
 ```
 
 Requires a [YNAB personal access token](https://app.ynab.com/settings/developer) set as `YNAB_API_KEY`.
+
+`@latest` keeps you on the newest release: uv checks for an update each time the server starts. Without it, uv keeps using the version it installed first and never updates.
 
 ## Configuration
 
@@ -32,7 +34,7 @@ Add to your config file:
   "mcpServers": {
     "ynab": {
       "command": "uv",
-      "args": ["tool", "run", "mcp-ynab"],
+      "args": ["tool", "run", "mcp-ynab@latest"],
       "env": {
         "YNAB_API_KEY": "your-api-key-here"
       }
@@ -44,7 +46,7 @@ Add to your config file:
 ### Claude Code
 
 ```bash
-claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","mcp-ynab"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'
+claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","mcp-ynab@latest"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'
 ```
 
 See [mcp-ynab.com](https://mcp-ynab.com) for config file locations and troubleshooting.
@@ -61,13 +63,13 @@ The fix is to start the server through Python instead of the launcher. Python
 itself is not blocked. Replace the `args` in your config with:
 
 ```json
-"args": ["tool", "run", "--from", "mcp-ynab", "python", "-m", "src.server"]
+"args": ["tool", "run", "--from", "mcp-ynab@latest", "python", "-m", "src.server"]
 ```
 
 For Claude Code:
 
 ```bash
-claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","--from","mcp-ynab","python","-m","src.server"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'
+claude mcp add-json ynab --scope user '{"type":"stdio","command":"uv","args":["tool","run","--from","mcp-ynab@latest","python","-m","src.server"],"env":{"YNAB_API_KEY":"your-api-key-here"}}'
 ```
 
 Turning Smart App Control off is not recommended: Windows cannot turn it back on
