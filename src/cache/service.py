@@ -6,7 +6,7 @@ from typing import TypeVar
 from sqlalchemy import select
 
 from src.cache.delta import DeltaSyncManager
-from src.cache.fallback import RetryWithFallback
+from src.cache.fallback import RetryWithFallback, is_retryable
 from src.config import Settings
 from src.db.engine import get_session
 from src.db.tables import ResponseCache
@@ -152,9 +152,13 @@ class CacheService:
                 entities, new_knowledge = await self.retry.execute(api_call, cache_key=cache_key)
                 await self.delta.upsert_entities(plan_id, entity_type, entities)
                 await self.delta.update_knowledge(plan_id, endpoint, new_knowledge)
-            except Exception:
-                if await self.delta.has_cached_data(plan_id, endpoint):
-                    logger.warning(f"Delta sync failed for {endpoint}, using cached data")
+            except Exception as exc:
+                # Serve cached data only through transient failures. An auth or
+                # request error (401, 403, 404, ...) will not heal by itself, and
+                # hiding it would make every read silently return the last good
+                # sync, however old.
+                if is_retryable(exc) and await self.delta.has_cached_data(plan_id, endpoint):
+                    logger.warning(f"Delta sync failed for {endpoint}, using cached data: {exc}")
                 else:
                     raise
 
@@ -189,9 +193,10 @@ class CacheService:
             await self.delta.upsert_entities(plan_id, ENTITY_CATEGORY_GROUP, flat_groups)
             await self.delta.upsert_entities(plan_id, ENTITY_CATEGORY, flat_cats)
             await self.delta.update_knowledge(plan_id, endpoint, new_knowledge)
-        except Exception:
-            if await self.delta.has_cached_data(plan_id, endpoint):
-                logger.warning("Category delta sync failed, using cached data")
+        except Exception as exc:
+            # Same rule as _delta_sync: only transient failures fall back to cache.
+            if is_retryable(exc) and await self.delta.has_cached_data(plan_id, endpoint):
+                logger.warning(f"Category delta sync failed, using cached data: {exc}")
             else:
                 raise
 
