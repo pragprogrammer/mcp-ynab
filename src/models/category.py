@@ -23,6 +23,8 @@ class Category(YNABBaseModel):
     category_group_name: str | None = Field(default=None)
     name: str = Field()
     hidden: bool = Field(default=False)
+    # None only on rows cached before this field existed (see CacheService.get_categories).
+    internal: bool | None = Field(default=None)
     original_category_group_id: str | None = Field(default=None)
     note: str | None = Field(default=None)
     budgeted: Milliunit = Field(default=0)
@@ -50,5 +52,7 @@ class CategoryGroup(YNABBaseModel):
     id: str = Field()
     name: str = Field()
     hidden: bool = Field(default=False)
+    # None only on rows cached before this field existed (see CacheService.get_categories).
+    internal: bool | None = Field(default=None)
     deleted: bool = Field(default=False)
     categories: list[Category] = Field(default=[])

@@ -57,6 +57,15 @@ def _make_category_group(**overrides) -> CategoryGroup:
     return CategoryGroup(**{**defaults, **overrides})
 
 
+def _make_internal_groups() -> list[CategoryGroup]:
+    """Category groups as YNAB flags them: the two internal groups plus a user group."""
+    return [
+        _make_category_group(id="grp-internal", name="Internal Master Category", internal=True),
+        _make_category_group(id="grp-cc", name="Credit Card Payments", internal=True),
+        _make_category_group(id="grp-1", name="Bills", internal=False),
+    ]
+
+
 def _make_payee(**overrides) -> Payee:
     defaults = {"id": "pay-1", "name": "Amazon"}
     return Payee(**{**defaults, **overrides})
@@ -569,6 +578,7 @@ class TestGetMoneyFlow:
         ]
         month = _make_month_detail(income=3000000, categories=cats)
         mock_cache.get_month = AsyncMock(return_value=month)
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
 
         result = json.loads(await get_money_flow(plan_id="bud-1", month="2026-03-01"))
         assert result["total_income"] == 3000.0
@@ -582,11 +592,18 @@ class TestGetMoneyFlow:
 
         cats = [
             _make_category(name="Rent", category_group_name="Housing", activity=-1000000),
-            _make_category(name="Transfer", category_group_name="Internal Master Category", activity=-500000),
-            _make_category(name="CC Payment", category_group_name="Credit Card Payments", activity=-200000),
+            _make_category(
+                name="Transfer", category_group_id="grp-internal",
+                category_group_name="Internal Master Category", activity=-500000,
+            ),
+            _make_category(
+                name="CC Payment", category_group_id="grp-cc",
+                category_group_name="Credit Card Payments", activity=-200000,
+            ),
         ]
         month = _make_month_detail(income=2000000, categories=cats)
         mock_cache.get_month = AsyncMock(return_value=month)
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
 
         result = json.loads(await get_money_flow(plan_id="bud-1", month="2026-03-01"))
         node_names = [n["name"] for n in result["nodes"]]
@@ -605,10 +622,51 @@ class TestGetMoneyFlow:
         ]
         month = _make_month_detail(income=1000000, categories=cats)
         mock_cache.get_month = AsyncMock(return_value=month)
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
 
         result = json.loads(await get_money_flow(plan_id="bud-1", month="2026-03-01"))
         node_names = [n["name"] for n in result["nodes"]]
         assert "Entertainment" not in node_names
+
+    @pytest.mark.asyncio
+    async def test_excludes_renamed_internal_groups(self, mock_cache):
+        from src.server import get_money_flow
+
+        groups = [
+            _make_category_group(id="grp-cc", name="Tarjetas de credito", internal=True),
+            _make_category_group(id="grp-1", name="Housing", internal=False),
+        ]
+        cats = [
+            _make_category(name="Rent", category_group_name="Housing", activity=-1000000),
+            _make_category(
+                name="Visa", category_group_id="grp-cc",
+                category_group_name="Tarjetas de credito", activity=-200000,
+            ),
+        ]
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=cats))
+        mock_cache.get_categories = AsyncMock(return_value=groups)
+
+        result = json.loads(await get_money_flow(plan_id="bud-1", month="2026-03-01"))
+        assert [n["name"] for n in result["nodes"]] == ["Income", "Housing"]
+        assert result["total_spent"] == 1000.0
+
+    @pytest.mark.asyncio
+    async def test_includes_user_group_named_like_an_internal_one(self, mock_cache):
+        from src.server import get_money_flow
+
+        groups = [_make_category_group(id="grp-user", name="Credit Card Payments", internal=False)]
+        cats = [
+            _make_category(
+                name="Card Fees", category_group_id="grp-user",
+                category_group_name="Credit Card Payments", activity=-300000,
+            ),
+        ]
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=cats))
+        mock_cache.get_categories = AsyncMock(return_value=groups)
+
+        result = json.loads(await get_money_flow(plan_id="bud-1", month="2026-03-01"))
+        assert [n["name"] for n in result["nodes"]] == ["Income", "Credit Card Payments"]
+        assert result["total_spent"] == 300.0
 
     @pytest.mark.asyncio
     async def test_current_month_resolves(self, mock_cache):
@@ -616,6 +674,7 @@ class TestGetMoneyFlow:
 
         month = _make_month_detail(income=0, categories=[])
         mock_cache.get_month = AsyncMock(return_value=month)
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
 
         result = json.loads(await get_money_flow(plan_id="bud-1", month="current"))
         # Should have resolved "current" to a YYYY-MM-DD string
@@ -804,6 +863,7 @@ class TestGetSpendingByCategory:
             _make_category(name="Food", category_group_name="Groceries", activity=-500000, budgeted=600000, balance=100000),
         ]
         mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=cats))
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
         result = json.loads(await get_spending_by_category(plan_id="bud-1", month="2026-03-01"))
         assert result["total_spent"] == 2000.0
         assert len(result["categories"]) == 2
@@ -821,6 +881,7 @@ class TestGetSpendingByCategory:
             _make_category(name="Unused", category_group_name="Entertainment", activity=0, budgeted=200000),
         ]
         mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=cats))
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
         result = json.loads(await get_spending_by_category(plan_id="bud-1", month="2026-03-01"))
         names = [c["name"] for c in result["categories"]]
         assert "Unused" not in names
@@ -831,20 +892,66 @@ class TestGetSpendingByCategory:
 
         cats = [
             _make_category(name="Rent", category_group_name="Housing", activity=-1000000),
-            _make_category(name="Transfer", category_group_name="Internal Master Category", activity=-500000),
-            _make_category(name="CC", category_group_name="Credit Card Payments", activity=-200000),
+            _make_category(
+                name="Transfer", category_group_id="grp-internal",
+                category_group_name="Internal Master Category", activity=-500000,
+            ),
+            _make_category(
+                name="CC", category_group_id="grp-cc",
+                category_group_name="Credit Card Payments", activity=-200000,
+            ),
         ]
         mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=cats))
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
         result = json.loads(await get_spending_by_category(plan_id="bud-1", month="2026-03-01"))
         groups = {c["group"] for c in result["categories"]}
         assert "Internal Master Category" not in groups
         assert "Credit Card Payments" not in groups
+        assert result["total_spent"] == 1000.0
+
+    @pytest.mark.asyncio
+    async def test_includes_user_group_named_like_an_internal_one(self, mock_cache):
+        from src.server import get_spending_by_category
+
+        groups = [_make_category_group(id="grp-user", name="Credit Card Payments", internal=False)]
+        cats = [
+            _make_category(
+                name="Card Fees", category_group_id="grp-user",
+                category_group_name="Credit Card Payments", activity=-300000,
+            ),
+        ]
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=cats))
+        mock_cache.get_categories = AsyncMock(return_value=groups)
+        result = json.loads(await get_spending_by_category(plan_id="bud-1", month="2026-03-01"))
+        assert [c["name"] for c in result["categories"]] == ["Card Fees"]
+        assert result["total_spent"] == 300.0
+
+    @pytest.mark.asyncio
+    async def test_excludes_deleted_category_in_internal_group(self, mock_cache):
+        """An old month can hold a category that no longer exists; its group id still matches."""
+        from src.server import get_spending_by_category
+
+        cats = [
+            _make_category(name="Rent", category_group_name="Housing", activity=-1000000),
+            _make_category(
+                id="cat-gone", name="Old Card", category_group_id="grp-cc",
+                category_group_name="Credit Card Payments", activity=-200000,
+            ),
+        ]
+        groups = _make_internal_groups()
+        assert all(c.id != "cat-gone" for g in groups for c in g.categories)
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=cats))
+        mock_cache.get_categories = AsyncMock(return_value=groups)
+        result = json.loads(await get_spending_by_category(plan_id="bud-1", month="2025-01-01"))
+        assert [c["name"] for c in result["categories"]] == ["Rent"]
+        assert result["total_spent"] == 1000.0
 
     @pytest.mark.asyncio
     async def test_current_month_default(self, mock_cache):
         from src.server import get_spending_by_category
 
         mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=[]))
+        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
         result = json.loads(await get_spending_by_category(plan_id="bud-1"))
         assert result["month"] != "current"
         assert len(result["month"]) == 10

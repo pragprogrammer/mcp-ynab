@@ -67,11 +67,12 @@ Nested inside `Transaction.subtransactions` for split transactions.
 ### Category
 
 **All fields**: `id`, `category_group_id`, `category_group_name`, `name`, `hidden`,
-`original_category_group_id`, `note`, `budgeted`, `activity`, `balance`, `goal_type`,
-`goal_needs_whole_amount`, `goal_day`, `goal_cadence`, `goal_cadence_frequency`,
-`goal_creation_month`, `goal_target`, `goal_target_month`, `goal_target_date`,
-`goal_percentage_complete`, `goal_months_to_budget`, `goal_under_funded`,
-`goal_overall_funded`, `goal_overall_left`, `goal_snoozed_at`, `deleted`
+`internal`, `original_category_group_id`, `note`, `budgeted`, `activity`, `balance`,
+`goal_type`, `goal_needs_whole_amount`, `goal_day`, `goal_cadence`,
+`goal_cadence_frequency`, `goal_creation_month`, `goal_target`, `goal_target_month`,
+`goal_target_date`, `goal_percentage_complete`, `goal_months_to_budget`,
+`goal_under_funded`, `goal_overall_funded`, `goal_overall_left`, `goal_snoozed_at`,
+`deleted`
 
 **Default `exclude_fields`**:
 ```json
@@ -89,9 +90,15 @@ for budgeting analysis.
 
 ### CategoryGroup
 
-**All fields**: `id`, `name`, `hidden`, `deleted`, `categories`
+**All fields**: `id`, `name`, `hidden`, `internal`, `deleted`, `categories`
 
 **Default `exclude_fields`**: `["deleted"]`
+
+`internal` marks a group YNAB maintains itself, such as Internal Master Category
+or Credit Card Payments. The flag does not inherit: the Credit Card Payments group
+is `internal: true` while its categories are `internal: false`. To exclude
+YNAB-maintained spending, check the group's flag. `get_money_flow` and
+`get_spending_by_category` exclude categories in internal groups.
 
 ### MonthSummary / MonthDetail
 

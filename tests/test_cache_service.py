@@ -634,7 +634,7 @@ class TestDeltaResyncAfterWrite:
             [Account(id="acct-1", name="Checking", type="checking", balance=1000)], 50,
         ))
         client.get_categories = AsyncMock(return_value=(
-            [CategoryGroup(id="group-1", name="Food", categories=[_cat(1000)])], 50,
+            [CategoryGroup(id="group-1", name="Food", internal=False, categories=[_cat(1000)])], 50,
         ))
         client.get_months = AsyncMock(return_value=([MonthSummary(month="2026-03-01")], 50))
         client.get_payees = AsyncMock(return_value=([Payee(id="payee-1", name="Grocer")], 50))
@@ -693,7 +693,7 @@ class TestDeltaResyncAfterWrite:
             budgeted=1000, activity=-500, balance=500,
         )
         client.get_categories.return_value = (
-            [CategoryGroup(id="group-1", name="Food", categories=[moved])], 51,
+            [CategoryGroup(id="group-1", name="Food", internal=False, categories=[moved])], 51,
         )
 
         await synced_cache.create_transaction({}, "plan-1")
@@ -857,8 +857,8 @@ DELTA_SYNCED = [
 
 
 def _group(id: str, *cat_ids: str) -> CategoryGroup:
-    return CategoryGroup(id=id, name=id, categories=[
-        Category(id=c, category_group_id=id, name=c) for c in cat_ids
+    return CategoryGroup(id=id, name=id, internal=False, categories=[
+        Category(id=c, category_group_id=id, name=c, internal=False) for c in cat_ids
     ])
 
 
@@ -1151,3 +1151,51 @@ class TestMonthsSync:
                 CachedEntity.entity_type == ENTITY_MONTH,
             ))).scalars().all()
         assert sorted(rows) == ["2026-12-01", "2027-01-01"]
+
+
+class TestCategoryInternalFlag:
+    @pytest.mark.asyncio
+    async def test_flag_survives_flattening(self, db, client):
+        cat = Category(id="c1", category_group_id="g-cc", name="Visa", internal=False)
+        client.get_categories = AsyncMock(return_value=([
+            CategoryGroup(id="g-cc", name="Credit Card Payments", internal=True, categories=[cat]),
+            CategoryGroup(id="g-1", name="Bills", internal=False),
+        ], 7))
+        cache = CacheService(client, _settings())
+
+        groups = {g.id: g for g in await cache.get_categories("plan-1")}
+
+        assert groups["g-cc"].internal is True
+        assert groups["g-cc"].categories[0].internal is False
+        assert groups["g-1"].internal is False
+
+    @pytest.mark.asyncio
+    async def test_cached_group_without_flag_triggers_one_full_resync(self, db, client):
+        cache = CacheService(client, _settings())
+        # Cache written before `internal` was modelled: neither group has the flag.
+        await cache.delta.upsert_entities("plan-1", ENTITY_CATEGORY_GROUP, [
+            CategoryGroup(id="g-cc", name="Credit Card Payments"),
+            CategoryGroup(id="g-1", name="Bills"),
+        ])
+        await cache.delta.update_knowledge("plan-1", ENDPOINT_CATEGORIES, 7)
+        full = [
+            CategoryGroup(id="g-cc", name="Credit Card Payments", internal=True),
+            CategoryGroup(id="g-1", name="Bills", internal=False),
+        ]
+
+        async def get_categories(plan_id, last_knowledge_of_server=None):
+            if last_knowledge_of_server is None:
+                return full, 9
+            if last_knowledge_of_server == 7:
+                # The delta re-sends only the changed group, so "Bills" still lacks the flag.
+                return [full[0]], 8
+            return [], last_knowledge_of_server + 1
+        client.get_categories = AsyncMock(side_effect=get_categories)
+
+        groups = {g.id: g for g in await cache.get_categories("plan-1")}
+        await cache.get_categories("plan-1")
+
+        assert groups["g-cc"].internal is True
+        assert groups["g-1"].internal is False
+        knowledge_sent = [c.kwargs["last_knowledge_of_server"] for c in client.get_categories.call_args_list]
+        assert knowledge_sent == [7, None, 9]
