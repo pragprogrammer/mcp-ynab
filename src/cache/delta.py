@@ -3,10 +3,10 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from src.db.engine import get_session
-from src.db.tables import CachedEntity, ServerKnowledge
+from src.db.tables import CachedEntity, ServerKnowledge, entity_key
 from src.models.common import YNABBaseModel
 
 T = TypeVar("T", bound=YNABBaseModel)
@@ -84,7 +84,7 @@ class DeltaSyncManager:
         async with get_session() as session:
             for entity in entities:
                 entity_data = entity.model_dump()
-                entity_id = entity_data.get("id", "")
+                entity_id = entity_key(entity_data)
 
                 stmt = select(CachedEntity).where(
                     CachedEntity.plan_id == plan_id,
@@ -98,6 +98,27 @@ class DeltaSyncManager:
                     row.update_from_model(entity)
                 else:
                     session.add(CachedEntity.from_model(plan_id, entity_type, entity))
+            await session.commit()
+
+    async def replace_entities(
+        self,
+        plan_id: str,
+        entities_by_type: dict[str, Sequence[YNABBaseModel]],
+    ) -> None:
+        """Make the cached rows of each entity type exactly match a full sync.
+
+        A full response omits deleted records, so any row it leaves out is
+        stale. One transaction, so a failure keeps the previous rows.
+        """
+        async with get_session() as session:
+            for entity_type, entities in entities_by_type.items():
+                await session.execute(delete(CachedEntity).where(
+                    CachedEntity.plan_id == plan_id,
+                    CachedEntity.entity_type == entity_type,
+                ))
+                session.add_all(
+                    CachedEntity.from_model(plan_id, entity_type, e) for e in entities
+                )
             await session.commit()
 
     async def get_cached_entities(

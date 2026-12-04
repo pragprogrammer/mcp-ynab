@@ -14,6 +14,11 @@ class Base(DeclarativeBase):
     pass
 
 
+def entity_key(data: dict[str, Any]) -> str:
+    # MonthSummary has no id; its month date is unique within a plan.
+    return data.get("id") or data["month"]
+
+
 class CachedEntity(Base):
     __tablename__ = "cached_entity"
     __table_args__ = (UniqueConstraint("plan_id", "entity_type", "entity_id"),)
@@ -34,7 +39,7 @@ class CachedEntity(Base):
         return cls(
             plan_id=plan_id,
             entity_type=entity_type,
-            entity_id=data.get("id", ""),
+            entity_id=entity_key(data),
             data=data,
             is_deleted=data.get("deleted", False),
             cached_at=datetime.now(timezone.utc),

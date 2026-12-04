@@ -884,6 +884,22 @@ class TestHandleErrors:
         result = json.loads(await list_plans())
         assert "Request failed" in result["error"]
 
+    @pytest.mark.asyncio
+    async def test_cache_database_error(self, mock_cache):
+        import sqlite3
+
+        from sqlalchemy.exc import OperationalError
+        from src.server import list_plans
+
+        db_error = OperationalError(
+            "INSERT INTO cached_entity (plan_id) VALUES (?)", ("plan-1",),
+            sqlite3.OperationalError("database or disk is full"),
+        )
+        mock_cache.get_plans = AsyncMock(side_effect=db_error)
+        result = json.loads(await list_plans())
+        assert result == {"error": "Local cache error: could not read or write the cache database"}
+
+
 
 # ── User Tools ───────────────────────────────────────────────
 
