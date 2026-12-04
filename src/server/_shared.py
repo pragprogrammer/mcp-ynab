@@ -168,6 +168,20 @@ async def _ensure_db():
 CACHE_DB_ERROR = "Local cache error: could not read or write the cache database"
 
 
+def error_details(e: Exception) -> dict:
+    """Describe an error as the dict tools return for it."""
+    if isinstance(e, YNABError):
+        return {"error": e.message, "error_id": e.error_id, "status_code": e.status_code}
+    if isinstance(e, httpx.HTTPStatusError):
+        return {"error": f"HTTP {e.response.status_code}: {e.response.text}"}
+    if isinstance(e, httpx.RequestError):
+        return {"error": f"Request failed: {e}"}
+    if isinstance(e, DBAPIError):
+        # SQLAlchemy's text carries the SQL and driver detail; keep it out.
+        return {"error": CACHE_DB_ERROR}
+    return {"error": f"{type(e).__name__}: {e}"}
+
+
 def handle_errors(func):
     """Decorator that catches YNAB, HTTP and cache database errors and returns friendly messages."""
 
@@ -176,14 +190,7 @@ def handle_errors(func):
         try:
             await _ensure_db()
             return await func(*args, **kwargs)
-        except YNABError as e:
-            return json.dumps({"error": e.message, "error_id": e.error_id, "status_code": e.status_code})
-        except httpx.HTTPStatusError as e:
-            return json.dumps({"error": f"HTTP {e.response.status_code}: {e.response.text}"})
-        except httpx.RequestError as e:
-            return json.dumps({"error": f"Request failed: {e}"})
-        except DBAPIError:
-            # SQLAlchemy's text carries the SQL and driver detail; keep it out.
-            return json.dumps({"error": CACHE_DB_ERROR})
+        except (YNABError, httpx.HTTPStatusError, httpx.RequestError, DBAPIError) as e:
+            return json.dumps(error_details(e))
 
     return wrapper

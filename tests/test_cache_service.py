@@ -4,6 +4,7 @@ YNAB returns only roughly the last year of transactions when no since_date is
 sent, so the cache must always request full history explicitly. A failed delta
 sync may serve cached data only when the failure is transient. A write must
 drop every TTL response it makes stale, so the next read goes back to YNAB.
+A fresh month read must skip the TTL cache.
 """
 
 from datetime import datetime, timezone
@@ -1199,3 +1200,39 @@ class TestCategoryInternalFlag:
         assert groups["g-1"].internal is False
         knowledge_sent = [c.kwargs["last_knowledge_of_server"] for c in client.get_categories.call_args_list]
         assert knowledge_sent == [7, None, 9]
+
+
+class TestFreshMonthRead:
+    """Auto-assign computes amounts from the month it reads, so that read must
+    reflect changes made in the YNAB app seconds ago, not a cached copy."""
+
+    @pytest.mark.asyncio
+    async def test_default_read_serves_cached_month(self, db, client):
+        client.get_month = AsyncMock(side_effect=[
+            MonthDetail(month="2026-12-01", to_be_budgeted=1000),
+            MonthDetail(month="2026-12-01", to_be_budgeted=2000),
+        ])
+        cache = CacheService(client, _settings())
+        await cache.get_month("current", "plan-1")
+
+        month = await cache.get_month("current", "plan-1")
+
+        assert month.to_be_budgeted == 1000
+        assert client.get_month.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_fresh_read_skips_cache_and_refreshes_it(self, db, client):
+        client.get_month = AsyncMock(side_effect=[
+            MonthDetail(month="2026-12-01", to_be_budgeted=1000),
+            MonthDetail(month="2026-12-01", to_be_budgeted=2000),
+        ])
+        cache = CacheService(client, _settings())
+        await cache.get_month("current", "plan-1")
+
+        fresh = await cache.get_month("current", "plan-1", fresh=True)
+        cached = await cache.get_month("current", "plan-1")
+
+        assert fresh.to_be_budgeted == 2000
+        assert cached.to_be_budgeted == 2000
+        assert client.get_month.call_count == 2
+        client.get_month.assert_called_with("current", "plan-1")

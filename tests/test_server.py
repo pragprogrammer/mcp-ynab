@@ -5,8 +5,9 @@ Tests each tool by mocking the CacheService so no real YNAB API calls are made.
 
 import json
 from datetime import date
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
+import httpx
 import pytest
 
 from src.models import (
@@ -23,6 +24,7 @@ from src.models import (
     Transaction,
     User,
 )
+from src.ynab_client import YNABError
 
 
 # ── Fixtures ──────────────────────────────────────────────────
@@ -481,6 +483,279 @@ class TestUpdateCategoryForMonth:
         assert call_args[0][2] == 500000  # third positional arg is budgeted in milliunits
 
 
+def _echo_update(month, category_id, budgeted, plan_id):
+    """Stand-in for cache.update_category_for_month: YNAB echoes the new amount."""
+    return _make_category(id=category_id, budgeted=budgeted)
+
+
+class TestAutoAssignMonthlyTargets:
+    @pytest.mark.asyncio
+    async def test_dry_run_returns_exact_plan_and_makes_no_writes(self, mock_cache):
+        from src.server import auto_assign_monthly_targets
+
+        cats = [
+            # Monthly NEED of $250 with $100 already assigned.
+            _make_category(
+                id="cat-rent", name="Rent", category_group_name="Bills",
+                goal_type="NEED", goal_cadence=1, goal_target=250000,
+                budgeted=100000, goal_under_funded=150000, internal=False,
+            ),
+            # Yearly NEED of $1,200: this month needs only its $100 share.
+            _make_category(
+                id="cat-ins", name="Insurance", category_group_name="Bills",
+                goal_type="NEED", goal_cadence=13, goal_target=1200000,
+                budgeted=0, goal_under_funded=100000, internal=False,
+            ),
+            # Weekly NEED of $50: four weeks fall in this month.
+            _make_category(
+                id="cat-gas", name="Gas", category_group_name="Transport",
+                goal_type="NEED", goal_cadence=2, goal_cadence_frequency=1,
+                goal_target=50000, budgeted=0, goal_under_funded=200000, internal=False,
+            ),
+            _make_category(
+                id="cat-cc", name="Visa", category_group_name="Credit Card Payments",
+                goal_type="DEBT", budgeted=12345, goal_under_funded=30000, internal=False,
+            ),
+        ]
+        mock_cache.get_categories = AsyncMock(return_value=[_make_category_group()])
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(
+            month="2026-12-01", to_be_budgeted=1000000, categories=cats,
+        ))
+        mock_cache.update_category_for_month = AsyncMock()
+
+        result = json.loads(await auto_assign_monthly_targets(plan_id="bud-1", month="2026-12-01"))
+
+        assert result == {
+            "month": "2026-12-01",
+            "dry_run": True,
+            "categories": [
+                {"category_id": "cat-rent", "name": "Rent", "group": "Bills",
+                 "budgeted": 100.0, "to_add": 150.0, "new_budgeted": 250.0},
+                {"category_id": "cat-ins", "name": "Insurance", "group": "Bills",
+                 "budgeted": 0.0, "to_add": 100.0, "new_budgeted": 100.0},
+                {"category_id": "cat-gas", "name": "Gas", "group": "Transport",
+                 "budgeted": 0.0, "to_add": 200.0, "new_budgeted": 200.0},
+                {"category_id": "cat-cc", "name": "Visa", "group": "Credit Card Payments",
+                 "budgeted": 12.345, "to_add": 30.0, "new_budgeted": 42.345},
+            ],
+            "total_to_add": 480.0,
+            "ready_to_assign_before": 1000.0,
+            "ready_to_assign_after": 520.0,
+        }
+        mock_cache.update_category_for_month.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("skipped", [
+        # Target balance already reached.
+        {"goal_type": "TB", "goal_target": 500000, "budgeted": 500000, "goal_under_funded": 0},
+        # Assigned above target by hand.
+        {"goal_type": "NEED", "goal_target": 500000, "budgeted": 900000, "goal_under_funded": 0},
+        {"goal_type": None, "goal_under_funded": None},
+        {"goal_type": "NEED", "goal_under_funded": 50000, "goal_snoozed_at": "2026-12-02T10:00:00Z"},
+        {"goal_type": "NEED", "goal_under_funded": 50000, "hidden": True},
+        {"goal_type": "NEED", "goal_under_funded": 50000, "deleted": True},
+        {"goal_type": "NEED", "goal_under_funded": 50000, "internal": True},
+    ])
+    async def test_skips_categories_ynab_would_not_fund(self, mock_cache, skipped):
+        from src.server import auto_assign_monthly_targets
+
+        cats = [
+            _make_category(id="cat-skip", **{"category_group_name": "Bills", "internal": False, **skipped}),
+            _make_category(id="cat-ok", category_group_name="Bills", budgeted=0, goal_under_funded=10000, internal=False),
+        ]
+        mock_cache.get_categories = AsyncMock(return_value=[_make_category_group()])
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(
+            month="2026-12-01", to_be_budgeted=100000, categories=cats,
+        ))
+        mock_cache.update_category_for_month = AsyncMock(side_effect=_echo_update)
+
+        result = json.loads(await auto_assign_monthly_targets(
+            plan_id="bud-1", month="2026-12-01", dry_run=False,
+        ))
+
+        assert mock_cache.update_category_for_month.call_args_list == [
+            call("2026-12-01", "cat-ok", 10000, "bud-1"),
+        ]
+        assert [a["category_id"] for a in result["assigned"]] == ["cat-ok"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("group_flags", [{"hidden": True}, {"deleted": True}])
+    async def test_skips_visible_category_in_hidden_or_deleted_group(self, mock_cache, group_flags):
+        from src.server import auto_assign_monthly_targets
+
+        cats = [
+            _make_category(id="cat-in-hidden-group", category_group_id="grp-hidden",
+                           category_group_name="Old Stuff", budgeted=0, goal_under_funded=50000, internal=False),
+            _make_category(id="cat-ok", category_group_id="grp-1", category_group_name="Bills",
+                           budgeted=0, goal_under_funded=10000, internal=False),
+        ]
+        mock_cache.get_categories = AsyncMock(return_value=[
+            _make_category_group(id="grp-hidden", name="Old Stuff", **group_flags),
+            _make_category_group(id="grp-1", name="Bills"),
+        ])
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(
+            month="2026-12-01", to_be_budgeted=100000, categories=cats,
+        ))
+        mock_cache.update_category_for_month = AsyncMock()
+
+        result = json.loads(await auto_assign_monthly_targets(plan_id="bud-1", month="2026-12-01"))
+
+        assert [c["category_id"] for c in result["categories"]] == ["cat-ok"]
+        assert result["total_to_add"] == 10.0
+        assert result["ready_to_assign_after"] == 90.0
+        mock_cache.update_category_for_month.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("group_name, group_internal", [
+        ("Credit Card Payments", True),
+        # A user's own group that happens to share the internal group's name.
+        ("Internal Master Category", False),
+    ])
+    async def test_funds_non_internal_category_whatever_its_group(
+        self, mock_cache, group_name, group_internal
+    ):
+        from src.server import auto_assign_monthly_targets
+
+        cats = [
+            _make_category(id="cat-a", category_group_id="grp-a", category_group_name=group_name,
+                           budgeted=0, goal_under_funded=25000, internal=False),
+        ]
+        mock_cache.get_categories = AsyncMock(return_value=[
+            _make_category_group(id="grp-a", name=group_name, internal=group_internal),
+        ])
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(
+            month="2026-12-01", to_be_budgeted=100000, categories=cats,
+        ))
+        mock_cache.update_category_for_month = AsyncMock(side_effect=_echo_update)
+
+        await auto_assign_monthly_targets(plan_id="bud-1", month="2026-12-01", dry_run=False)
+
+        assert mock_cache.update_category_for_month.call_args_list == [
+            call("2026-12-01", "cat-a", 25000, "bud-1"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_assigns_each_category_and_reports_before_and_after(self, mock_cache):
+        from src.server import auto_assign_monthly_targets
+
+        cats = [
+            _make_category(id="cat-a", name="Rent", category_group_name="Bills",
+                           budgeted=100000, goal_under_funded=150000, internal=False),
+            _make_category(id="cat-b", name="Gas", category_group_name="Transport",
+                           budgeted=0, goal_under_funded=20500, internal=False),
+        ]
+        mock_cache.get_categories = AsyncMock(return_value=[_make_category_group()])
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(
+            month="2026-12-01", to_be_budgeted=1000000, categories=cats,
+        ))
+        mock_cache.update_category_for_month = AsyncMock(side_effect=_echo_update)
+
+        result = json.loads(await auto_assign_monthly_targets(
+            plan_id="bud-1", month="2026-12-01", dry_run=False,
+        ))
+
+        assert mock_cache.update_category_for_month.call_args_list == [
+            call("2026-12-01", "cat-a", 250000, "bud-1"),
+            call("2026-12-01", "cat-b", 20500, "bud-1"),
+        ]
+        assert result == {
+            "month": "2026-12-01",
+            "dry_run": False,
+            "assigned": [
+                {"category_id": "cat-a", "name": "Rent", "group": "Bills",
+                 "budgeted_before": 100.0, "budgeted_after": 250.0},
+                {"category_id": "cat-b", "name": "Gas", "group": "Transport",
+                 "budgeted_before": 0.0, "budgeted_after": 20.5},
+            ],
+            "failed": [],
+            "not_attempted": [],
+            "total_assigned": 170.5,
+            "ready_to_assign_before": 1000.0,
+            "ready_to_assign_after": 829.5,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error, error_fields", [
+        (YNABError(429, "429", "Too many requests"),
+         {"error": "Too many requests", "error_id": "429", "status_code": 429}),
+        (httpx.ReadTimeout("timed out"), {"error": "Request failed: timed out"}),
+        (ValueError("bad response"), {"error": "ValueError: bad response"}),
+    ])
+    async def test_failure_on_second_write_stops_and_reports_everything(
+        self, mock_cache, error, error_fields
+    ):
+        from src.server import auto_assign_monthly_targets
+
+        cats = [
+            _make_category(id="cat-a", name="Rent", category_group_name="Bills",
+                           budgeted=0, goal_under_funded=100000, internal=False),
+            _make_category(id="cat-b", name="Gas", category_group_name="Transport",
+                           budgeted=5000, goal_under_funded=20000, internal=False),
+            _make_category(id="cat-c", name="Fun", category_group_name="Wants",
+                           budgeted=0, goal_under_funded=30000, internal=False),
+        ]
+        mock_cache.get_categories = AsyncMock(return_value=[_make_category_group()])
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(
+            month="2026-12-01", to_be_budgeted=500000, categories=cats,
+        ))
+        mock_cache.update_category_for_month = AsyncMock(side_effect=[
+            _make_category(id="cat-a", budgeted=100000),
+            error,
+            _make_category(id="cat-c", budgeted=30000),
+        ])
+
+        result = json.loads(await auto_assign_monthly_targets(
+            plan_id="bud-1", month="2026-12-01", dry_run=False,
+        ))
+
+        assert mock_cache.update_category_for_month.call_args_list == [
+            call("2026-12-01", "cat-a", 100000, "bud-1"),
+            call("2026-12-01", "cat-b", 25000, "bud-1"),
+        ]
+        assert result == {
+            "month": "2026-12-01",
+            "dry_run": False,
+            "assigned": [
+                {"category_id": "cat-a", "name": "Rent", "group": "Bills",
+                 "budgeted_before": 0.0, "budgeted_after": 100.0},
+            ],
+            "failed": [
+                {"category_id": "cat-b", "name": "Gas", "group": "Transport",
+                 "budgeted": 5.0, "to_add": 20.0, "new_budgeted": 25.0,
+                 **error_fields},
+            ],
+            "not_attempted": [
+                {"category_id": "cat-c", "name": "Fun", "group": "Wants",
+                 "budgeted": 0.0, "to_add": 30.0, "new_budgeted": 30.0},
+            ],
+            "total_assigned": 100.0,
+            "ready_to_assign_before": 500.0,
+            "ready_to_assign_after": 400.0,
+        }
+
+    @pytest.mark.asyncio
+    async def test_current_is_resolved_locally_and_read_fresh(self, mock_cache):
+        from src.server import auto_assign_monthly_targets
+
+        cats = [_make_category(id="cat-a", budgeted=0, goal_under_funded=10000, internal=False)]
+        mock_cache.get_categories = AsyncMock(return_value=[_make_category_group()])
+        mock_cache.get_month = AsyncMock(return_value=_make_month_detail(
+            month="2026-12-01", to_be_budgeted=100000, categories=cats,
+        ))
+        mock_cache.update_category_for_month = AsyncMock(side_effect=_echo_update)
+
+        with patch(DATE_PATH) as mock_date:
+            mock_date.today.return_value = date(2026, 12, 31)
+            result = json.loads(await auto_assign_monthly_targets(plan_id="bud-1", dry_run=False))
+
+        mock_cache.get_month.assert_called_once_with("2026-12-01", "bud-1", fresh=True)
+        mock_cache.get_categories.assert_called_once_with("bud-1")
+        assert mock_cache.update_category_for_month.call_args_list == [
+            call("2026-12-01", "cat-a", 10000, "bud-1"),
+        ]
+        assert result["month"] == "2026-12-01"
+
+
 # ── Payee Tools ───────────────────────────────────────────────
 
 
@@ -668,6 +943,7 @@ class TestGetMoneyFlow:
         result = json.loads(await get_money_flow(plan_id="bud-1", month="2026-03-01"))
         assert [n["name"] for n in result["nodes"]] == ["Income", "Credit Card Payments"]
         assert result["total_spent"] == 300.0
+
 
 # ── Search Transactions ──────────────────────────────────────
 
@@ -1062,7 +1338,6 @@ class TestHandleErrors:
         mock_cache.get_plans = AsyncMock(side_effect=db_error)
         result = json.loads(await list_plans())
         assert result == {"error": "Local cache error: could not read or write the cache database"}
-
 
 
 # ── User Tools ───────────────────────────────────────────────

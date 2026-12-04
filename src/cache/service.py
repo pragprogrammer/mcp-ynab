@@ -753,11 +753,13 @@ class CacheService:
         # Cached rows have no order; YNAB lists months oldest first.
         return sorted(months, key=lambda m: m.month)
 
-    async def get_month(self, month: str, plan_id: str) -> MonthDetail:
+    async def get_month(self, month: str, plan_id: str, *, fresh: bool = False) -> MonthDetail:
+        """Get a month's detail. fresh=True skips the cached copy and reads the API."""
         cache_key = f"month_detail:{plan_id}:{month}"
-        cached = await self._get_cached_model(cache_key, self.settings.ttl_month_detail, MonthDetail)
-        if cached is not None:
-            return cached
+        if not fresh:
+            cached = await self._get_cached_model(cache_key, self.settings.ttl_month_detail, MonthDetail)
+            if cached is not None:
+                return cached
 
         m = await self.retry.execute(
             lambda: self.client.get_month(month, plan_id), cache_key=cache_key,
