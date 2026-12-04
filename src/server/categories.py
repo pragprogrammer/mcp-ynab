@@ -1,5 +1,5 @@
 from src.server import _shared
-from src.server._shared import dollars_to_milliunits, serialize, serialize_list
+from src.server._shared import dollars_to_milliunits, resolve_month, serialize, serialize_list
 
 _FIELDS_DOC = (
     "Optional list of field names to exclude from the response. "
@@ -31,6 +31,8 @@ async def get_category(
     category_id: str, plan_id: str, exclude_fields: list[str] | None = None
 ) -> str:
     """Get a single category. Amounts are specific to the current plan month (UTC).
+
+    For the local current month use get_category_for_month with month='current'.
 
     Args:
         category_id: The category ID
@@ -180,13 +182,14 @@ async def get_category_for_month(
 
     Args:
         category_id: The category ID
-        month: Month in YYYY-MM-DD format (use first of month, e.g. '2026-03-01')
+        month: Month in YYYY-MM-DD format (use first of month, e.g. '2026-03-01') or
+            'current' for the current month (local time)
         plan_id: The plan ID (use list_plans to find available IDs)
         exclude_fields: Optional list of field names to exclude from the response.
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
-    cat = await _shared.cache.get_category_for_month(month, category_id, plan_id)
+    cat = await _shared.cache.get_category_for_month(resolve_month(month), category_id, plan_id)
     return serialize(cat, exclude_fields=exclude_fields)
 
 
@@ -203,7 +206,8 @@ async def update_category_for_month(
 
     Args:
         category_id: The category ID
-        month: Month in YYYY-MM-DD format (use first of month, e.g. '2026-03-01')
+        month: Month in YYYY-MM-DD format (use first of month, e.g. '2026-03-01') or
+            'current' for the current month (local time)
         budgeted: Budgeted amount in dollars (e.g. 500.00)
         plan_id: The plan ID (use list_plans to find available IDs)
         exclude_fields: Optional list of field names to exclude from the response.
@@ -211,6 +215,6 @@ async def update_category_for_month(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     cat = await _shared.cache.update_category_for_month(
-        month, category_id, dollars_to_milliunits(budgeted), plan_id
+        resolve_month(month), category_id, dollars_to_milliunits(budgeted), plan_id
     )
     return serialize(cat, exclude_fields=exclude_fields)

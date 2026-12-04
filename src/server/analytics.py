@@ -1,8 +1,8 @@
 import json
-from datetime import date
 
 from src.models.common import milliunits_to_dollars
 from src.server import _shared
+from src.server._shared import resolve_month
 
 
 async def _internal_group_ids(plan_id: str) -> set[str]:
@@ -27,10 +27,9 @@ async def get_money_flow(plan_id: str, month: str = "current") -> str:
     Args:
         plan_id: The plan ID (use list_plans to find available IDs)
         month: Month in YYYY-MM-DD format (first of month, e.g. '2026-03-01') or 'current'
+            for the current month (local time)
     """
-    if month == "current":
-        today = date.today()
-        month = today.replace(day=1).strftime("%Y-%m-%d")
+    month = resolve_month(month)
 
     # Fetch month detail (has categories with activity and income total)
     month_detail = await _shared.cache.get_month(month, plan_id)
@@ -80,10 +79,9 @@ async def get_spending_by_category(plan_id: str, month: str = "current") -> str:
     Args:
         plan_id: The plan ID (use list_plans to find available IDs)
         month: Month in YYYY-MM-DD format (first of month, e.g. '2026-03-01') or 'current'
+            for the current month (local time)
     """
-    if month == "current":
-        today = date.today()
-        month = today.replace(day=1).strftime("%Y-%m-%d")
+    month = resolve_month(month)
 
     month_detail = await _shared.cache.get_month(month, plan_id)
     internal_group_ids = await _internal_group_ids(plan_id)

@@ -1,7 +1,7 @@
 import json
 
 from src.server import _shared
-from src.server._shared import dollars_to_milliunits, serialize, serialize_list
+from src.server._shared import dollars_to_milliunits, resolve_month, serialize, serialize_list
 
 
 def _prepare_subtransaction(sub: dict) -> dict:
@@ -123,7 +123,8 @@ async def get_transactions_by_month(
     """Get all transactions for a specific plan month, excluding pending transactions.
 
     Args:
-        month: Month in YYYY-MM-DD format (first of month) or 'current'
+        month: Month in YYYY-MM-DD format (first of month) or 'current' for the current
+            month (local time)
         plan_id: The plan ID (use list_plans to find available IDs)
         since_date: Only return transactions on or after this date (YYYY-MM-DD)
         type: Filter by 'uncategorized' or 'unapproved'
@@ -132,7 +133,7 @@ async def get_transactions_by_month(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     transactions = await _shared.cache.get_transactions_by_month(
-        month, plan_id, since_date, type
+        resolve_month(month), plan_id, since_date, type
     )
     return serialize_list(transactions, exclude_fields=exclude_fields)
 

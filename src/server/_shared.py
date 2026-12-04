@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import date
 from functools import wraps
 
 import httpx
@@ -83,6 +84,16 @@ DEFAULT_EXCLUDES: dict[type[YNABBaseModel], set[str]] = {
 def dollars_to_milliunits(amount: float) -> int:
     """Convert a dollar amount to YNAB milliunits (1000 = $1.00)."""
     return round(amount * 1000)
+
+
+def resolve_month(month: str) -> str:
+    """Turn 'current' into the local first-of-month date; pass anything else through.
+
+    YNAB resolves 'current' in UTC, so we never send it.
+    """
+    if month == "current":
+        return date.today().replace(day=1).isoformat()
+    return month
 
 
 # Nested default excludes: when a parent model contains a list of nested models,
