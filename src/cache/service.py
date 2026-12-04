@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select
 
 from src.cache.delta import DeltaSyncManager
 from src.cache.fallback import RetryWithFallback, is_retryable
@@ -46,6 +46,16 @@ ENDPOINT_MONEY_MOVEMENTS = "money_movements"
 ENDPOINT_MONEY_MOVEMENT_GROUPS = "money_movement_groups"
 ENDPOINT_MONTHS = "months"
 ENDPOINT_SCHEDULED_TRANSACTIONS = "scheduled_transactions"
+
+# A transaction write can change all of these: balances, activity, a new payee,
+# and the other side of a transfer.
+ENDPOINTS_CHANGED_BY_TRANSACTIONS = (
+    ENDPOINT_ACCOUNTS,
+    ENDPOINT_CATEGORIES,
+    ENDPOINT_MONTHS,
+    ENDPOINT_PAYEES,
+    ENDPOINT_TRANSACTIONS,
+)
 
 # YNAB's transaction endpoints return only roughly the last year when no
 # since_date is sent. Pass an explicit early date so the full history is
@@ -129,6 +139,40 @@ class CacheService:
                 row.update_from_model_list(models)
             else:
                 session.add(ResponseCache.from_model_list(cache_key, models, ttl))
+            await session.commit()
+
+    async def _invalidate_after_write(
+        self,
+        plan_id: str,
+        *,
+        months: bool = False,
+        transactions: bool = False,
+        keys: Sequence[str] = (),
+        prefixes: Sequence[str] = (),
+    ) -> None:
+        # Every write changes the full plan export.
+        exact = [f"plan:{plan_id}", *keys]
+        prefixes = list(prefixes)
+        if months:
+            # Balances, in every month: they carry forward, and keys may say "current".
+            prefixes += [
+                f"month_detail:{plan_id}:",
+                f"category_month:{plan_id}:",
+                f"account:{plan_id}:",
+                f"category:{plan_id}:",
+            ]
+        if transactions:
+            # Whole prefix: a transfer write also changes the other side's transaction.
+            prefixes += [
+                f"transaction:{plan_id}:",
+                f"transactions:month:{plan_id}:",
+                f"transactions:category:{plan_id}:",
+                f"transactions:payee:{plan_id}:",
+            ]
+        conditions = [ResponseCache.cache_key.in_(exact)]
+        conditions += [ResponseCache.cache_key.startswith(p, autoescape=True) for p in prefixes]
+        async with get_session() as session:
+            await session.execute(delete(ResponseCache).where(or_(*conditions)))
             await session.commit()
 
     # ── Delta sync helpers ───────────────────────────────────
@@ -269,6 +313,9 @@ class CacheService:
     async def create_account(self, account: dict, plan_id: str) -> Account:
         acct = await self.client.create_account(account, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_ACCOUNTS)
+        # YNAB records the opening balance as a transaction.
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
+        await self.delta.expire(plan_id, *ENDPOINTS_CHANGED_BY_TRANSACTIONS)
         return acct
 
     async def get_account(self, account_id: str, plan_id: str) -> Account:
@@ -428,6 +475,8 @@ class CacheService:
     async def create_transaction(self, transaction: dict, plan_id: str) -> Transaction:
         txn = await self.client.create_transaction(transaction, plan_id)
         await self.delta.upsert_entities(plan_id, ENTITY_TRANSACTION, [txn])
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
+        await self.delta.expire(plan_id, *ENDPOINTS_CHANGED_BY_TRANSACTIONS)
         return txn
 
     async def create_transactions(
@@ -435,6 +484,8 @@ class CacheService:
     ) -> list[Transaction]:
         txns = await self.client.create_transactions(transactions, plan_id)
         await self.delta.upsert_entities(plan_id, ENTITY_TRANSACTION, txns)
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
+        await self.delta.expire(plan_id, *ENDPOINTS_CHANGED_BY_TRANSACTIONS)
         return txns
 
     async def update_transaction(
@@ -442,6 +493,8 @@ class CacheService:
     ) -> Transaction:
         txn = await self.client.update_transaction(transaction_id, transaction, plan_id)
         await self.delta.upsert_entities(plan_id, ENTITY_TRANSACTION, [txn])
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
+        await self.delta.expire(plan_id, *ENDPOINTS_CHANGED_BY_TRANSACTIONS)
         return txn
 
     async def update_transactions(
@@ -449,16 +502,22 @@ class CacheService:
     ) -> list[Transaction]:
         txns = await self.client.update_transactions(transactions, plan_id)
         await self.delta.upsert_entities(plan_id, ENTITY_TRANSACTION, txns)
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
+        await self.delta.expire(plan_id, *ENDPOINTS_CHANGED_BY_TRANSACTIONS)
         return txns
 
     async def delete_transaction(self, transaction_id: str, plan_id: str) -> Transaction:
         txn = await self.client.delete_transaction(transaction_id, plan_id)
         await self.delta.upsert_entities(plan_id, ENTITY_TRANSACTION, [txn])
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
+        await self.delta.expire(plan_id, *ENDPOINTS_CHANGED_BY_TRANSACTIONS)
         return txn
 
     async def import_transactions(self, plan_id: str) -> list[str]:
         ids = await self.client.import_transactions(plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_TRANSACTIONS)
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
+        await self.delta.expire(plan_id, *ENDPOINTS_CHANGED_BY_TRANSACTIONS)
         return ids
 
     # Categories (delta synced)
@@ -514,6 +573,7 @@ class CacheService:
     async def create_category(self, category: dict, plan_id: str) -> Category:
         cat = await self.client.create_category(category, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_CATEGORIES)
+        await self._invalidate_after_write(plan_id, months=True)
         return cat
 
     async def update_category_group(
@@ -521,6 +581,7 @@ class CacheService:
     ) -> CategoryGroup:
         group = await self.client.update_category_group(category_group_id, category_group, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_CATEGORIES)
+        await self._invalidate_after_write(plan_id, months=True)
         return group
 
     async def create_category_group(
@@ -528,6 +589,7 @@ class CacheService:
     ) -> CategoryGroup:
         group = await self.client.create_category_group(category_group, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_CATEGORIES)
+        await self._invalidate_after_write(plan_id)
         return group
 
     async def update_category(
@@ -535,6 +597,7 @@ class CacheService:
     ) -> Category:
         cat = await self.client.update_category(category_id, category, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_CATEGORIES)
+        await self._invalidate_after_write(plan_id, months=True, transactions=True)
         return cat
 
     async def update_category_for_month(
@@ -543,6 +606,11 @@ class CacheService:
         cat = await self.client.update_category_for_month(month, category_id, budgeted, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_CATEGORIES)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_MONTHS)
+        await self._invalidate_after_write(plan_id, months=True)
+        # Assigning money is recorded as a money movement.
+        await self.delta.expire(
+            plan_id, ENDPOINT_MONEY_MOVEMENTS, ENDPOINT_MONEY_MOVEMENT_GROUPS,
+        )
         return cat
 
     # Payees (delta synced)
@@ -573,11 +641,21 @@ class CacheService:
     async def create_payee(self, payee: dict, plan_id: str) -> Payee:
         p = await self.client.create_payee(payee, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_PAYEES)
+        await self._invalidate_after_write(plan_id)
         return p
 
     async def update_payee(self, payee_id: str, payee: dict, plan_id: str) -> Payee:
         p = await self.client.update_payee(payee_id, payee, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_PAYEES)
+        await self.delta.rename_payee(
+            plan_id, (ENTITY_TRANSACTION, ENTITY_SCHEDULED_TRANSACTION), payee_id, p.name,
+        )
+        await self._invalidate_after_write(
+            plan_id,
+            transactions=True,
+            keys=[f"payee:{plan_id}:{payee_id}"],
+            prefixes=[f"scheduled_transaction:{plan_id}:"],
+        )
         return p
 
     # Payee Locations (TTL cached)
@@ -675,6 +753,9 @@ class CacheService:
     ) -> ScheduledTransaction:
         txn = await self.client.create_scheduled_transaction(scheduled_transaction, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_SCHEDULED_TRANSACTIONS)
+        # A new payee_name creates a payee.
+        await self.delta.expire(plan_id, ENDPOINT_PAYEES)
+        await self._invalidate_after_write(plan_id)
         return txn
 
     async def update_scheduled_transaction(
@@ -687,6 +768,11 @@ class CacheService:
             scheduled_transaction_id, scheduled_transaction, plan_id
         )
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_SCHEDULED_TRANSACTIONS)
+        # A new payee_name creates a payee.
+        await self.delta.expire(plan_id, ENDPOINT_PAYEES)
+        await self._invalidate_after_write(
+            plan_id, keys=[f"scheduled_transaction:{plan_id}:{scheduled_transaction_id}"],
+        )
         return txn
 
     async def delete_scheduled_transaction(
@@ -694,6 +780,9 @@ class CacheService:
     ) -> ScheduledTransaction:
         txn = await self.client.delete_scheduled_transaction(scheduled_transaction_id, plan_id)
         await self.delta.invalidate_knowledge(plan_id, ENDPOINT_SCHEDULED_TRANSACTIONS)
+        await self._invalidate_after_write(
+            plan_id, keys=[f"scheduled_transaction:{plan_id}:{scheduled_transaction_id}"],
+        )
         return txn
 
     async def get_scheduled_transactions(self, plan_id: str) -> list[ScheduledTransaction]:

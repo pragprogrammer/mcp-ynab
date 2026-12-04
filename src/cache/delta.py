@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from src.db.engine import get_session
 from src.db.tables import CachedEntity, ServerKnowledge
@@ -12,6 +12,17 @@ from src.models.common import YNABBaseModel
 T = TypeVar("T", bound=YNABBaseModel)
 
 logger = logging.getLogger(__name__)
+
+
+def _with_payee_name(data: dict, payee_id: str, name: str) -> dict:
+    renamed = dict(data)
+    if renamed.get("payee_id") == payee_id:
+        renamed["payee_name"] = name
+    if "subtransactions" in renamed:
+        renamed["subtransactions"] = [
+            _with_payee_name(sub, payee_id, name) for sub in renamed["subtransactions"]
+        ]
+    return renamed
 
 
 class DeltaSyncManager:
@@ -120,3 +131,33 @@ class DeltaSyncManager:
             if row:
                 await session.delete(row)
                 await session.commit()
+
+    async def expire(self, plan_id: str, *endpoints: str) -> None:
+        # Keeps knowledge, so the next read is a cheap delta request, not a full fetch.
+        async with get_session() as session:
+            stmt = (
+                update(ServerKnowledge)
+                .where(
+                    ServerKnowledge.plan_id == plan_id,
+                    ServerKnowledge.endpoint.in_(endpoints),
+                )
+                .values(last_synced_at=datetime(1970, 1, 1, tzinfo=timezone.utc))
+            )
+            await session.execute(stmt)
+            await session.commit()
+
+    async def rename_payee(
+        self, plan_id: str, entity_types: Sequence[str], payee_id: str, name: str
+    ) -> None:
+        # YNAB's delta never re-sends an entity whose only change is its payee's name.
+        async with get_session() as session:
+            stmt = select(CachedEntity).where(
+                CachedEntity.plan_id == plan_id,
+                CachedEntity.entity_type.in_(entity_types),
+            )
+            result = await session.execute(stmt)
+            for row in result.scalars():
+                renamed = _with_payee_name(row.data, payee_id, name)
+                if renamed != row.data:
+                    row.data = renamed
+            await session.commit()
