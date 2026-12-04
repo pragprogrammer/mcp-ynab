@@ -4,7 +4,17 @@ from datetime import date
 from src.models.common import milliunits_to_dollars
 from src.server import _shared
 
-MONEY_FLOW_EXCLUDE_GROUPS = {"Internal Master Category", "Credit Card Payments"}
+
+async def _internal_group_ids(plan_id: str) -> set[str]:
+    """IDs of the category groups YNAB maintains itself, excluded from spending.
+
+    Uses the group's flag because it does not inherit: Credit Card Payment
+    categories are internal=false in an internal=true group, and their activity
+    double-counts card spending. Matching by group id also covers categories
+    deleted since an older month.
+    """
+    groups = await _shared.cache.get_categories(plan_id)
+    return {g.id for g in groups if g.internal}
 
 
 @_shared.mcp.tool()
@@ -24,12 +34,13 @@ async def get_money_flow(plan_id: str, month: str = "current") -> str:
 
     # Fetch month detail (has categories with activity and income total)
     month_detail = await _shared.cache.get_month(month, plan_id)
+    internal_group_ids = await _internal_group_ids(plan_id)
 
     # Group categories by category_group_name and sum activity
     group_activity: dict[str, int] = {}
     for cat in month_detail.categories:
         group_name = cat.category_group_name or "Uncategorized"
-        if group_name in MONEY_FLOW_EXCLUDE_GROUPS:
+        if cat.category_group_id in internal_group_ids:
             continue
         group_activity[group_name] = group_activity.get(group_name, 0) + cat.activity
 
@@ -75,13 +86,14 @@ async def get_spending_by_category(plan_id: str, month: str = "current") -> str:
         month = today.replace(day=1).strftime("%Y-%m-%d")
 
     month_detail = await _shared.cache.get_month(month, plan_id)
+    internal_group_ids = await _internal_group_ids(plan_id)
 
     # Collect categories with non-zero activity, excluding internal groups
     categories = []
     total_spent_mu = 0
     for cat in month_detail.categories:
         group_name = cat.category_group_name or "Uncategorized"
-        if group_name in MONEY_FLOW_EXCLUDE_GROUPS:
+        if cat.category_group_id in internal_group_ids:
             continue
         if cat.activity == 0:
             continue

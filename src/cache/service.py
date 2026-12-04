@@ -236,7 +236,7 @@ class CacheService:
                 # Store group without nested categories to avoid duplication
                 flat_groups.append(CategoryGroup(
                     id=group.id, name=group.name, hidden=group.hidden,
-                    deleted=group.deleted, categories=[],
+                    internal=group.internal, deleted=group.deleted, categories=[],
                 ))
 
             if knowledge is None:
@@ -537,6 +537,12 @@ class CacheService:
         await self._delta_sync_categories(plan_id)
 
         groups = await self.delta.get_cached_entities(plan_id, ENTITY_CATEGORY_GROUP, CategoryGroup)
+        # Groups cached before `internal` was modelled lack it, and delta sync
+        # never re-sends unchanged groups. Rebuild once with a full sync.
+        if any(g.internal is None for g in groups):
+            await self.delta.invalidate_knowledge(plan_id, ENDPOINT_CATEGORIES)
+            await self._delta_sync_categories(plan_id)
+            groups = await self.delta.get_cached_entities(plan_id, ENTITY_CATEGORY_GROUP, CategoryGroup)
         cats = await self.delta.get_cached_entities(plan_id, ENTITY_CATEGORY, Category)
 
         # Reconstruct nested structure

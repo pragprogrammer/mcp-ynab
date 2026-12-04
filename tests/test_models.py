@@ -95,6 +95,16 @@ class TestCategory:
         assert c2.budgeted == 500000
         assert c2.category_group_id == "g1"
 
+    def test_internal_parsed_from_payload(self):
+        c = Category.model_validate(
+            {"id": "c1", "category_group_id": "g1", "name": "Inflow: Ready to Assign", "internal": True}
+        )
+        assert c.internal is True
+        assert c.model_dump(exclude=CATEGORY_DEFAULT_EXCLUDE)["internal"] is True
+
+    def test_internal_defaults_to_none_when_absent(self):
+        assert Category(id="c1", category_group_id="g1", name="Food").internal is None
+
 
 class TestCategoryGroup:
     def test_display_dump_excludes_deleted(self):
@@ -108,6 +118,15 @@ class TestCategoryGroup:
         result = group.model_dump(by_alias=True, exclude={"deleted"})
         assert len(result["categories"]) == 1
         assert result["categories"][0]["name"] == "Food"
+
+    def test_internal_parsed_from_payload(self):
+        group = CategoryGroup.model_validate(
+            {"id": "g1", "name": "Credit Card Payments", "hidden": False, "internal": True, "deleted": False}
+        )
+        assert group.internal is True
+
+    def test_internal_defaults_to_none_when_absent(self):
+        assert CategoryGroup(id="g1", name="Bills").internal is None
 
 
 class TestPlanSummary:
