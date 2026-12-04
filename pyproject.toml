@@ -39,6 +39,7 @@ Issues = "https://github.com/pragprogrammer/mcp-ynab/issues"
 dev = [
     "pytest>=9.0.2",
     "pytest-asyncio>=0.26.0",
+    "pytest-bdd>=9.0.1,<10.0",
 ]
 
 [tool.hatch.build.targets.wheel]
