@@ -4,6 +4,7 @@ from functools import wraps
 
 import httpx
 from mcp.server.mcpserver import MCPServer
+from sqlalchemy.exc import DBAPIError
 
 from src.cache.service import CacheService
 from src.config import Settings
@@ -153,8 +154,11 @@ async def _ensure_db():
         _db_initialized = True
 
 
+CACHE_DB_ERROR = "Local cache error: could not read or write the cache database"
+
+
 def handle_errors(func):
-    """Decorator that catches YNAB and HTTP errors and returns friendly messages."""
+    """Decorator that catches YNAB, HTTP and cache database errors and returns friendly messages."""
 
     @wraps(func)
     async def wrapper(*args, **kwargs):
@@ -167,5 +171,8 @@ def handle_errors(func):
             return json.dumps({"error": f"HTTP {e.response.status_code}: {e.response.text}"})
         except httpx.RequestError as e:
             return json.dumps({"error": f"Request failed: {e}"})
+        except DBAPIError:
+            # SQLAlchemy's text carries the SQL and driver detail; keep it out.
+            return json.dumps({"error": CACHE_DB_ERROR})
 
     return wrapper

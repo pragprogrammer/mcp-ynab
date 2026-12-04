@@ -44,7 +44,9 @@ ENDPOINT_CATEGORIES = "categories"
 ENDPOINT_PAYEES = "payees"
 ENDPOINT_MONEY_MOVEMENTS = "money_movements"
 ENDPOINT_MONEY_MOVEMENT_GROUPS = "money_movement_groups"
-ENDPOINT_MONTHS = "months"
+# Versioned so caches that stored every month under one key (MonthSummary has
+# no id) get a full sync, which replaces that single collapsed row.
+ENDPOINT_MONTHS = "months:keyed-by-month"
 ENDPOINT_SCHEDULED_TRANSACTIONS = "scheduled_transactions"
 
 # A transaction write can change all of these: balances, activity, a new payee,
@@ -194,7 +196,10 @@ class CacheService:
             cache_key = f"delta:{plan_id}:{endpoint}"
             try:
                 entities, new_knowledge = await self.retry.execute(api_call, cache_key=cache_key)
-                await self.delta.upsert_entities(plan_id, entity_type, entities)
+                if knowledge is None:
+                    await self.delta.replace_entities(plan_id, {entity_type: entities})
+                else:
+                    await self.delta.upsert_entities(plan_id, entity_type, entities)
                 await self.delta.update_knowledge(plan_id, endpoint, new_knowledge)
             except Exception as exc:
                 # Serve cached data only through transient failures. An auth or
@@ -234,8 +239,14 @@ class CacheService:
                     deleted=group.deleted, categories=[],
                 ))
 
-            await self.delta.upsert_entities(plan_id, ENTITY_CATEGORY_GROUP, flat_groups)
-            await self.delta.upsert_entities(plan_id, ENTITY_CATEGORY, flat_cats)
+            if knowledge is None:
+                await self.delta.replace_entities(plan_id, {
+                    ENTITY_CATEGORY_GROUP: flat_groups,
+                    ENTITY_CATEGORY: flat_cats,
+                })
+            else:
+                await self.delta.upsert_entities(plan_id, ENTITY_CATEGORY_GROUP, flat_groups)
+                await self.delta.upsert_entities(plan_id, ENTITY_CATEGORY, flat_cats)
             await self.delta.update_knowledge(plan_id, endpoint, new_knowledge)
         except Exception as exc:
             # Same rule as _delta_sync: only transient failures fall back to cache.
@@ -729,10 +740,12 @@ class CacheService:
     # Months (delta synced)
 
     async def get_months(self, plan_id: str) -> list[MonthSummary]:
-        return await self._delta_sync(
+        months = await self._delta_sync(
             plan_id, ENDPOINT_MONTHS, ENTITY_MONTH, MonthSummary,
             lambda bid, **kw: self.client.get_months(bid, **kw),
         )
+        # Cached rows have no order; YNAB lists months oldest first.
+        return sorted(months, key=lambda m: m.month)
 
     async def get_month(self, month: str, plan_id: str) -> MonthDetail:
         cache_key = f"month_detail:{plan_id}:{month}"
@@ -779,7 +792,7 @@ class CacheService:
         self, scheduled_transaction_id: str, plan_id: str
     ) -> ScheduledTransaction:
         txn = await self.client.delete_scheduled_transaction(scheduled_transaction_id, plan_id)
-        await self.delta.invalidate_knowledge(plan_id, ENDPOINT_SCHEDULED_TRANSACTIONS)
+        await self.delta.upsert_entities(plan_id, ENTITY_SCHEDULED_TRANSACTION, [txn])
         await self._invalidate_after_write(
             plan_id, keys=[f"scheduled_transaction:{plan_id}:{scheduled_transaction_id}"],
         )

@@ -16,16 +16,30 @@ from sqlalchemy import select
 
 import src.db.engine as db_engine
 from src.cache.service import (
+    ENDPOINT_ACCOUNTS,
+    ENDPOINT_CATEGORIES,
+    ENDPOINT_MONTHS,
+    ENDPOINT_MONEY_MOVEMENT_GROUPS,
+    ENDPOINT_MONEY_MOVEMENTS,
+    ENDPOINT_PAYEES,
+    ENDPOINT_SCHEDULED_TRANSACTIONS,
     ENDPOINT_TRANSACTIONS,
+    ENTITY_ACCOUNT,
+    ENTITY_CATEGORY,
+    ENTITY_CATEGORY_GROUP,
+    ENTITY_MONTH,
+    ENTITY_TRANSACTION,
     FULL_HISTORY_SINCE,
     CacheService,
 )
 from src.db.engine import get_session, init_db
-from src.db.tables import ResponseCache, ServerKnowledge
+from src.db.tables import CachedEntity, ResponseCache, ServerKnowledge
 from src.models import (
     Account,
     Category,
     CategoryGroup,
+    MoneyMovement,
+    MoneyMovementGroup,
     MonthDetail,
     MonthSummary,
     Payee,
@@ -602,7 +616,8 @@ RESYNCS = {
         ("get_payees", "plan-1", 50),
         ("get_scheduled_transactions", "plan-1", None),
     },
-    "delete_scheduled_transaction": {("get_scheduled_transactions", "plan-1", None)},
+    # The deleted record is stored straight from the delete response, so nothing refetches.
+    "delete_scheduled_transaction": set(),
 }
 
 
@@ -824,3 +839,315 @@ class TestPayeeRename:
             "sched-1": ("Grocer", []),
             "sched-2": ("Bakery", ["Grocer"]),
         }
+
+
+# (cache and client method, delta endpoint, entity factory) per delta-synced type
+DELTA_SYNCED = [
+    ("get_transactions", ENDPOINT_TRANSACTIONS, lambda id: _txn(id, "2026-01-01")),
+    ("get_accounts", ENDPOINT_ACCOUNTS, lambda id: Account(id=id, name=id, type="checking")),
+    ("get_payees", ENDPOINT_PAYEES, lambda id: Payee(id=id, name=id)),
+    ("get_scheduled_transactions", ENDPOINT_SCHEDULED_TRANSACTIONS,
+     lambda id: ScheduledTransaction(id=id)),
+    ("get_money_movements", ENDPOINT_MONEY_MOVEMENTS, lambda id: MoneyMovement(id=id)),
+    ("get_money_movement_groups", ENDPOINT_MONEY_MOVEMENT_GROUPS,
+     lambda id: MoneyMovementGroup(
+         id=id, group_created_at="2026-01-01T00:00:00Z", month="2026-01-01",
+     )),
+]
+
+
+def _group(id: str, *cat_ids: str) -> CategoryGroup:
+    return CategoryGroup(id=id, name=id, categories=[
+        Category(id=c, category_group_id=id, name=c) for c in cat_ids
+    ])
+
+
+def _nested_ids(groups: list[CategoryGroup]) -> list[tuple[str, list[str]]]:
+    return sorted((g.id, sorted(c.id for c in g.categories)) for g in groups)
+
+
+class TestFullSyncDropsDeletedEntities:
+    """YNAB reports deleted records only in delta responses; a full response
+    simply leaves them out. A full sync (first sync, or after a write cleared
+    the server knowledge) must drop cached rows it leaves out, or they are
+    served forever."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method,endpoint,make", DELTA_SYNCED, ids=[d[0] for d in DELTA_SYNCED])
+    async def test_full_sync_drops_rows_absent_from_response(
+        self, db, client, method, endpoint, make,
+    ):
+        fetch = AsyncMock(return_value=([make("a"), make("b")], 1))
+        setattr(client, method, fetch)
+        cache = CacheService(client, _settings())
+        await getattr(cache, method)("plan-1")
+        await cache.delta.invalidate_knowledge("plan-1", endpoint)
+        fetch.return_value = ([make("a")], 2)
+
+        result = await getattr(cache, method)("plan-1")
+
+        assert fetch.call_args.kwargs["last_knowledge_of_server"] is None
+        assert [e.id for e in result] == ["a"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method,endpoint,make", DELTA_SYNCED, ids=[d[0] for d in DELTA_SYNCED])
+    async def test_delta_sync_only_upserts(self, db, client, method, endpoint, make):
+        fetch = AsyncMock(return_value=([make("a"), make("b")], 1))
+        setattr(client, method, fetch)
+        cache = CacheService(client, _settings())
+        await getattr(cache, method)("plan-1")
+        fetch.return_value = ([make("c")], 2)
+
+        result = await getattr(cache, method)("plan-1")
+
+        assert fetch.call_args.kwargs["last_knowledge_of_server"] == 1
+        assert sorted(e.id for e in result) == ["a", "b", "c"]
+
+    @pytest.mark.asyncio
+    async def test_categories_full_sync_drops_absent_groups_and_categories(self, db, client):
+        client.get_categories = AsyncMock(
+            return_value=([_group("g1", "c1", "c2"), _group("g2", "c3")], 1)
+        )
+        cache = CacheService(client, _settings())
+        await cache.get_categories("plan-1")
+        await cache.delta.invalidate_knowledge("plan-1", ENDPOINT_CATEGORIES)
+        client.get_categories.return_value = ([_group("g1", "c1")], 2)
+
+        groups = await cache.get_categories("plan-1")
+
+        assert client.get_categories.call_args.kwargs["last_knowledge_of_server"] is None
+        assert _nested_ids(groups) == [("g1", ["c1"])]
+
+    @pytest.mark.asyncio
+    async def test_categories_delta_sync_only_upserts(self, db, client):
+        client.get_categories = AsyncMock(return_value=([_group("g1", "c1", "c2")], 1))
+        cache = CacheService(client, _settings())
+        await cache.get_categories("plan-1")
+        client.get_categories.return_value = ([_group("g2", "c3")], 2)
+
+        groups = await cache.get_categories("plan-1")
+
+        assert client.get_categories.call_args.kwargs["last_knowledge_of_server"] == 1
+        assert _nested_ids(groups) == [("g1", ["c1", "c2"]), ("g2", ["c3"])]
+
+    @pytest.mark.asyncio
+    async def test_full_sync_leaves_other_plans_untouched(self, db, client):
+        cache = CacheService(client, _settings())
+        await cache.get_transactions("plan-a")
+        await cache.get_transactions("plan-b")
+        await cache.delta.invalidate_knowledge("plan-a", ENDPOINT_TRANSACTIONS)
+        client.get_transactions.return_value = ([_txn("new", "2026-10-01")], 43)
+
+        plan_a = await cache.get_transactions("plan-a")
+
+        assert [t.id for t in plan_a] == ["new"]
+        plan_b = await cache.delta.get_cached_entities("plan-b", ENTITY_TRANSACTION, Transaction)
+        assert sorted(t.id for t in plan_b) == ["new", "old"]
+
+    @pytest.mark.asyncio
+    async def test_full_sync_leaves_other_entity_types_untouched(self, db, client):
+        accounts = [
+            Account(id="a1", name="a1", type="checking"),
+            Account(id="a2", name="a2", type="savings"),
+        ]
+        client.get_accounts = AsyncMock(return_value=(accounts, 1))
+        client.get_payees = AsyncMock(
+            return_value=([Payee(id="p1", name="p1"), Payee(id="p2", name="p2")], 1)
+        )
+        cache = CacheService(client, _settings())
+        await cache.get_accounts("plan-1")
+        await cache.get_payees("plan-1")
+        await cache.delta.invalidate_knowledge("plan-1", ENDPOINT_PAYEES)
+        client.get_payees.return_value = ([Payee(id="p1", name="p1")], 2)
+
+        payees = await cache.get_payees("plan-1")
+
+        assert payees == [Payee(id="p1", name="p1")]
+        cached = await cache.delta.get_cached_entities("plan-1", ENTITY_ACCOUNT, Account)
+        assert sorted(cached, key=lambda a: a.id) == accounts
+
+    @pytest.mark.asyncio
+    async def test_categories_full_sync_keeps_groups_and_categories(self, db, client):
+        client.get_categories = AsyncMock(
+            return_value=([_group("g1", "c1", "c2"), _group("g2", "c3")], 1)
+        )
+        cache = CacheService(client, _settings())
+
+        await cache.get_categories("plan-1")
+
+        groups = await cache.delta.get_cached_entities("plan-1", ENTITY_CATEGORY_GROUP, CategoryGroup)
+        cats = await cache.delta.get_cached_entities("plan-1", ENTITY_CATEGORY, Category)
+        assert sorted(g.id for g in groups) == ["g1", "g2"]
+        assert sorted((c.category_group_id, c.id) for c in cats) == [
+            ("g1", "c1"), ("g1", "c2"), ("g2", "c3"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_failed_full_sync_leaves_cache_intact(self, db, client):
+        cache = CacheService(client, _settings())
+        await cache.get_transactions("plan-1")
+        await cache.delta.invalidate_knowledge("plan-1", ENDPOINT_TRANSACTIONS)
+        client.get_transactions.side_effect = httpx.ConnectError("offline")
+
+        # With no server knowledge there is nothing to fall back to, so it raises.
+        with pytest.raises(httpx.ConnectError):
+            await cache.get_transactions("plan-1")
+
+        cached = await cache.delta.get_cached_entities("plan-1", ENTITY_TRANSACTION, Transaction)
+        assert sorted(t.id for t in cached) == ["new", "old"]
+
+    @pytest.mark.asyncio
+    async def test_failed_category_replace_rolls_back_both_types(self, db, client, monkeypatch):
+        client.get_categories = AsyncMock(
+            return_value=([_group("g1", "c1"), _group("g2", "c2")], 1)
+        )
+        cache = CacheService(client, _settings())
+        await cache.get_categories("plan-1")
+        await cache.delta.invalidate_knowledge("plan-1", ENDPOINT_CATEGORIES)
+        client.get_categories.return_value = ([_group("g1", "c1")], 2)
+        from_model = CachedEntity.from_model
+
+        def fail_on_categories(cls, plan_id, entity_type, model):
+            if entity_type == ENTITY_CATEGORY:
+                raise RuntimeError("disk full")
+            return from_model(plan_id, entity_type, model)
+
+        monkeypatch.setattr(CachedEntity, "from_model", classmethod(fail_on_categories))
+
+        with pytest.raises(RuntimeError):
+            await cache.get_categories("plan-1")
+
+        groups = await cache.delta.get_cached_entities("plan-1", ENTITY_CATEGORY_GROUP, CategoryGroup)
+        assert sorted(g.id for g in groups) == ["g1", "g2"]
+
+
+class TestDeleteScheduledTransaction:
+    @pytest.mark.asyncio
+    async def test_deleted_scheduled_transaction_is_not_listed(self, db, client):
+        client.get_scheduled_transactions = AsyncMock(return_value=(
+            [ScheduledTransaction(id="s1"), ScheduledTransaction(id="s2")], 1,
+        ))
+        client.delete_scheduled_transaction = AsyncMock(
+            return_value=ScheduledTransaction(id="s1", deleted=True)
+        )
+        settings = _settings()
+        settings.delta_min_interval = 3600  # serve the next read from cache alone
+        cache = CacheService(client, settings)
+        await cache.get_scheduled_transactions("plan-1")
+
+        await cache.delete_scheduled_transaction("s1", "plan-1")
+        txns = await cache.get_scheduled_transactions("plan-1")
+
+        client.get_scheduled_transactions.assert_called_once()
+        assert [t.id for t in txns] == ["s2"]
+
+
+def _month_summary(month: str, budgeted: int = 0) -> MonthSummary:
+    return MonthSummary(month=month, income=1000, budgeted=budgeted)
+
+
+def _month_summaries(*months: str) -> list[MonthSummary]:
+    return [_month_summary(m) for m in months]
+
+
+class TestMonthsSync:
+    """MonthSummary has no id, so months are keyed by their month date. Keyed by
+    id they all shared one row and only the last month in a sync survived."""
+
+    @pytest.mark.asyncio
+    async def test_full_sync_returns_every_month(self, db, client):
+        client.get_months = AsyncMock(return_value=([
+            _month_summary("2026-03-01", 1),
+            _month_summary("2026-04-01", 2),
+            _month_summary("2026-05-01", 3),
+        ], 1))
+        cache = CacheService(client, _settings())
+
+        months = await cache.get_months("plan-1")
+
+        assert months == [
+            _month_summary("2026-03-01", 1),
+            _month_summary("2026-04-01", 2),
+            _month_summary("2026-05-01", 3),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_delta_sync_updates_and_adds_months(self, db, client):
+        client.get_months = AsyncMock(return_value=(
+            [_month_summary("2026-03-01", 1), _month_summary("2026-04-01", 2)], 1,
+        ))
+        cache = CacheService(client, _settings())
+        await cache.get_months("plan-1")
+        client.get_months.return_value = (
+            [_month_summary("2026-05-01", 3), _month_summary("2026-04-01", 9)], 2,
+        )
+
+        months = await cache.get_months("plan-1")
+
+        assert client.get_months.call_args.kwargs["last_knowledge_of_server"] == 1
+        assert months == [
+            _month_summary("2026-03-01", 1),
+            _month_summary("2026-04-01", 9),
+            _month_summary("2026-05-01", 3),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_months_are_returned_oldest_first(self, db, client):
+        client.get_months = AsyncMock(
+            return_value=(_month_summaries("2026-05-01", "2026-03-01"), 1)
+        )
+        cache = CacheService(client, _settings())
+
+        assert await cache.get_months("plan-1") == _month_summaries("2026-03-01", "2026-05-01")
+
+        client.get_months.return_value = (_month_summaries("2026-02-01"), 2)
+
+        assert await cache.get_months("plan-1") == _month_summaries(
+            "2026-02-01", "2026-03-01", "2026-05-01",
+        )
+
+    @pytest.mark.asyncio
+    async def test_full_sync_drops_month_absent_from_response(self, db, client):
+        client.get_months = AsyncMock(
+            return_value=(_month_summaries("2026-03-01", "2026-04-01", "2026-05-01"), 1)
+        )
+        cache = CacheService(client, _settings())
+        await cache.get_months("plan-1")
+        await cache.delta.invalidate_knowledge("plan-1", ENDPOINT_MONTHS)
+        client.get_months.return_value = (_month_summaries("2026-04-01", "2026-05-01"), 2)
+
+        months = await cache.get_months("plan-1")
+
+        assert client.get_months.call_args.kwargs["last_knowledge_of_server"] is None
+        assert months == _month_summaries("2026-04-01", "2026-05-01")
+
+    @pytest.mark.asyncio
+    async def test_legacy_collapsed_month_row_is_removed(self, db, client):
+        # A cache written before this fix: one month row keyed "", tracked
+        # under the old "months" endpoint.
+        async with get_session() as session:
+            session.add(CachedEntity(
+                plan_id="plan-1", entity_type=ENTITY_MONTH, entity_id="",
+                data=_month_summary("2027-01-01").model_dump(), is_deleted=False,
+            ))
+            session.add(ServerKnowledge(
+                plan_id="plan-1", endpoint="months", knowledge=999,
+                last_synced_at=datetime.now(timezone.utc),
+            ))
+            await session.commit()
+        assert ENDPOINT_MONTHS != "months"
+        client.get_months = AsyncMock(return_value=(
+            [_month_summary("2026-12-01"), _month_summary("2027-01-01")], 1000,
+        ))
+        cache = CacheService(client, _settings())
+
+        months = await cache.get_months("plan-1")
+
+        assert client.get_months.call_args.kwargs["last_knowledge_of_server"] is None
+        assert months == [_month_summary("2026-12-01"), _month_summary("2027-01-01")]
+        async with get_session() as session:
+            rows = (await session.execute(select(CachedEntity.entity_id).where(
+                CachedEntity.plan_id == "plan-1",
+                CachedEntity.entity_type == ENTITY_MONTH,
+            ))).scalars().all()
+        assert sorted(rows) == ["2026-12-01", "2027-01-01"]
