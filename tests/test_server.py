@@ -4,6 +4,7 @@ Tests each tool by mocking the CacheService so no real YNAB API calls are made.
 """
 
 import json
+from datetime import date
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -668,20 +669,6 @@ class TestGetMoneyFlow:
         assert [n["name"] for n in result["nodes"]] == ["Income", "Credit Card Payments"]
         assert result["total_spent"] == 300.0
 
-    @pytest.mark.asyncio
-    async def test_current_month_resolves(self, mock_cache):
-        from src.server import get_money_flow
-
-        month = _make_month_detail(income=0, categories=[])
-        mock_cache.get_month = AsyncMock(return_value=month)
-        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
-
-        result = json.loads(await get_money_flow(plan_id="bud-1", month="current"))
-        # Should have resolved "current" to a YYYY-MM-DD string
-        assert result["month"] != "current"
-        assert len(result["month"]) == 10  # YYYY-MM-DD
-
-
 # ── Search Transactions ──────────────────────────────────────
 
 
@@ -946,15 +933,85 @@ class TestGetSpendingByCategory:
         assert [c["name"] for c in result["categories"]] == ["Rent"]
         assert result["total_spent"] == 1000.0
 
-    @pytest.mark.asyncio
-    async def test_current_month_default(self, mock_cache):
-        from src.server import get_spending_by_category
 
+# ── Current Month Resolution ─────────────────────────────────
+
+DATE_PATH = "src.server._shared.date"
+
+# (tool name, cache method, extra tool kwargs, cache return value)
+MONTH_TOOLS = [
+    ("get_month", "get_month", {}, _make_month_detail(categories=[])),
+    ("get_money_flow", "get_month", {}, _make_month_detail(categories=[])),
+    ("get_spending_by_category", "get_month", {}, _make_month_detail(categories=[])),
+    ("get_money_movements_for_month", "get_money_movements_for_month", {}, []),
+    ("get_money_movement_groups_for_month", "get_money_movement_groups_for_month", {}, []),
+    ("get_transactions_by_month", "get_transactions_by_month", {}, []),
+    ("get_category_for_month", "get_category_for_month", {"category_id": "cat-1"}, _make_category()),
+    (
+        "update_category_for_month",
+        "update_category_for_month",
+        {"category_id": "cat-1", "budgeted": 10.0},
+        _make_category(),
+    ),
+]
+
+
+class TestResolveMonth:
+    def test_current_is_local_first_of_month(self):
+        from src.server._shared import resolve_month
+
+        with patch(DATE_PATH) as mock_date:
+            mock_date.today.return_value = date(2026, 11, 15)
+            assert resolve_month("current") == "2026-11-01"
+
+    def test_last_day_of_month_stays_in_that_month(self):
+        from src.server._shared import resolve_month
+
+        with patch(DATE_PATH) as mock_date:
+            mock_date.today.return_value = date(2026, 11, 30)
+            assert resolve_month("current") == "2026-11-01"
+
+    def test_explicit_month_passes_through(self):
+        from src.server._shared import resolve_month
+
+        assert resolve_month("2026-03-01") == "2026-03-01"
+
+
+class TestMonthToolsResolveCurrent:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_name,cache_method,kwargs,returned", MONTH_TOOLS)
+    async def test_current_sends_local_month(self, mock_cache, tool_name, cache_method, kwargs, returned):
+        import src.server as server
+
+        mock_cache.get_categories = AsyncMock(return_value=[])
+        setattr(mock_cache, cache_method, AsyncMock(return_value=returned))
+        with patch(DATE_PATH) as mock_date:
+            mock_date.today.return_value = date(2026, 11, 30)
+            await getattr(server, tool_name)(month="current", plan_id="bud-1", **kwargs)
+        assert getattr(mock_cache, cache_method).call_args[0][0] == "2026-11-01"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_name,cache_method,kwargs,returned", MONTH_TOOLS)
+    async def test_explicit_month_passes_through(self, mock_cache, tool_name, cache_method, kwargs, returned):
+        import src.server as server
+
+        mock_cache.get_categories = AsyncMock(return_value=[])
+        setattr(mock_cache, cache_method, AsyncMock(return_value=returned))
+        await getattr(server, tool_name)(month="2026-03-01", plan_id="bud-1", **kwargs)
+        assert getattr(mock_cache, cache_method).call_args[0][0] == "2026-03-01"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_name", ["get_money_flow", "get_spending_by_category"])
+    async def test_analytics_default_is_local_month(self, mock_cache, tool_name):
+        import src.server as server
+
+        mock_cache.get_categories = AsyncMock(return_value=[])
         mock_cache.get_month = AsyncMock(return_value=_make_month_detail(categories=[]))
-        mock_cache.get_categories = AsyncMock(return_value=_make_internal_groups())
-        result = json.loads(await get_spending_by_category(plan_id="bud-1"))
-        assert result["month"] != "current"
-        assert len(result["month"]) == 10
+        with patch(DATE_PATH) as mock_date:
+            mock_date.today.return_value = date(2026, 11, 30)
+            result = json.loads(await getattr(server, tool_name)(plan_id="bud-1"))
+        mock_cache.get_month.assert_called_once_with("2026-11-01", "bud-1")
+        assert result["month"] == "2026-11-01"
 
 
 # ── Error Handling ────────────────────────────────────────────

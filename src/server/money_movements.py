@@ -1,5 +1,5 @@
 from src.server import _shared
-from src.server._shared import serialize_list
+from src.server._shared import resolve_month, serialize_list
 
 
 @_shared.mcp.tool()
@@ -27,13 +27,14 @@ async def get_money_movements_for_month(
     """Get all money movements for a specific month.
 
     Args:
-        month: Month in YYYY-MM-DD format (first of month) or 'current'
+        month: Month in YYYY-MM-DD format (first of month) or 'current' for the current
+            month (local time)
         plan_id: The plan ID (use list_plans to find available IDs)
         exclude_fields: Optional list of field names to exclude from each movement.
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
-    movements = await _shared.cache.get_money_movements_for_month(month, plan_id)
+    movements = await _shared.cache.get_money_movements_for_month(resolve_month(month), plan_id)
     return serialize_list(movements, exclude_fields=exclude_fields)
 
 
@@ -62,11 +63,12 @@ async def get_money_movement_groups_for_month(
     """Get all money movement groups for a specific month.
 
     Args:
-        month: Month in YYYY-MM-DD format (first of month) or 'current'
+        month: Month in YYYY-MM-DD format (first of month) or 'current' for the current
+            month (local time)
         plan_id: The plan ID (use list_plans to find available IDs)
         exclude_fields: Optional list of field names to exclude from each group.
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
-    groups = await _shared.cache.get_money_movement_groups_for_month(month, plan_id)
+    groups = await _shared.cache.get_money_movement_groups_for_month(resolve_month(month), plan_id)
     return serialize_list(groups, exclude_fields=exclude_fields)
