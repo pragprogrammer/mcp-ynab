@@ -15,6 +15,7 @@ Feature: "Current" always means the month on the user's own clock
       | get_transactions_by_month            |
       | get_category_for_month               |
       | update_category_for_month            |
+      | auto_assign_monthly_targets          |
 
   Scenario: A month I name is used exactly as given
     When I ask for March 2026

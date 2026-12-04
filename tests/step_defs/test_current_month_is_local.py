@@ -55,6 +55,7 @@ MONTH_TOOLS = [
     "get_transactions_by_month",
     "get_category_for_month",
     "update_category_for_month",
+    "auto_assign_monthly_targets",
 ]
 
 # YNAB has no per-month request behind these two: the plan's whole list is
@@ -66,6 +67,7 @@ MONTH_IN_OUTPUT = {
     "get_month",
     "get_money_flow",
     "get_spending_by_category",
+    "auto_assign_monthly_targets",
 }
 
 
