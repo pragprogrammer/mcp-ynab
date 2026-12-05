@@ -32,6 +32,7 @@ from src.server.scheduled import (
     delete_scheduled_transaction,
 )
 from src.server.analytics import get_money_flow, get_spending_by_category
+from src.server.server_info import get_server_info
 
 __all__ = [
     "get_user",
@@ -55,6 +56,7 @@ __all__ = [
     "create_scheduled_transaction", "update_scheduled_transaction",
     "delete_scheduled_transaction",
     "get_money_flow", "get_spending_by_category",
+    "get_server_info",
     "main",
 ]
 

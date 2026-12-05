@@ -11,9 +11,12 @@ from src.models.payee_location import PayeeLocation
 from src.models.month import MonthSummary, MonthDetail
 from src.models.money_movement import MoneyMovement, MoneyMovementGroup
 from src.models.user import User
+from src.models.server_info import CacheSettings, ServerInfo
 
 __all__ = [
     "YNABBaseModel",
+    "CacheSettings",
+    "ServerInfo",
     "PlanSettings",
     "PlanSummary",
     "PlanDetail",
