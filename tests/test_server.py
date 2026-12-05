@@ -444,18 +444,6 @@ class TestListCategories:
         assert "goal_target_month" not in nested
         assert nested["name"] == "Food"
 
-    @pytest.mark.asyncio
-    async def test_nested_excludes_apply_even_with_top_level_override(self, mock_cache):
-        from src.server import list_categories
-
-        cat = _make_category(original_category_group_id="orig-grp")
-        group = _make_category_group(categories=[cat], deleted=True)
-        mock_cache.get_categories = AsyncMock(return_value=[group])
-        result = json.loads(await list_categories(plan_id="bud-1", exclude_fields=[]))
-
-        assert result[0]["deleted"] is True  # caller asked for everything top-level
-        assert "original_category_group_id" not in result[0]["categories"][0]
-
 
 class TestGetCategoryForMonth:
     @pytest.mark.asyncio

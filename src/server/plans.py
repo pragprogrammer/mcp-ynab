@@ -1,3 +1,4 @@
+from src.models import PlanSummary
 from src.server import _shared
 from src.server._shared import serialize, serialize_list
 
@@ -13,7 +14,7 @@ async def list_plans(exclude_fields: list[str] | None = None) -> str:
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     plans = await _shared.cache.get_plans()
-    return serialize_list(plans, exclude_fields=exclude_fields)
+    return serialize_list(plans, PlanSummary, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()

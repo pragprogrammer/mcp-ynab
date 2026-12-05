@@ -389,7 +389,7 @@ def clear_error(state, failure_point):
 def listed_as_ynab_has_them(run, ynab, state):
     state["repair"]()
     expected = json.loads(serialize_list(
-        [Account.model_validate(r) for r in ynab.live(PLAN_ID, "accounts")]
+        [Account.model_validate(r) for r in ynab.live(PLAN_ID, "accounts")], Account,
     ))
     listed = _list_accounts_outcome(run)
     assert listed == expected

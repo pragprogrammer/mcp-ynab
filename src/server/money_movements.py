@@ -1,3 +1,4 @@
+from src.models import MoneyMovement, MoneyMovementGroup
 from src.server import _shared
 from src.server._shared import resolve_month, serialize_list
 
@@ -16,7 +17,7 @@ async def list_money_movements(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     movements = await _shared.cache.get_money_movements(plan_id)
-    return serialize_list(movements, exclude_fields=exclude_fields)
+    return serialize_list(movements, MoneyMovement, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -35,7 +36,7 @@ async def get_money_movements_for_month(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     movements = await _shared.cache.get_money_movements_for_month(resolve_month(month), plan_id)
-    return serialize_list(movements, exclude_fields=exclude_fields)
+    return serialize_list(movements, MoneyMovement, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -52,7 +53,7 @@ async def list_money_movement_groups(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     groups = await _shared.cache.get_money_movement_groups(plan_id)
-    return serialize_list(groups, exclude_fields=exclude_fields)
+    return serialize_list(groups, MoneyMovementGroup, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -71,4 +72,4 @@ async def get_money_movement_groups_for_month(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     groups = await _shared.cache.get_money_movement_groups_for_month(resolve_month(month), plan_id)
-    return serialize_list(groups, exclude_fields=exclude_fields)
+    return serialize_list(groups, MoneyMovementGroup, exclude_fields=exclude_fields)

@@ -1,3 +1,4 @@
+from src.models import PayeeLocation
 from src.server import _shared
 from src.server._shared import serialize, serialize_list
 
@@ -16,7 +17,7 @@ async def list_payee_locations(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     locations = await _shared.cache.get_payee_locations(plan_id)
-    return serialize_list(locations, exclude_fields=exclude_fields)
+    return serialize_list(locations, PayeeLocation, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -54,4 +55,4 @@ async def get_payee_locations_by_payee(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     locations = await _shared.cache.get_payee_locations_by_payee(payee_id, plan_id)
-    return serialize_list(locations, exclude_fields=exclude_fields)
+    return serialize_list(locations, PayeeLocation, exclude_fields=exclude_fields)

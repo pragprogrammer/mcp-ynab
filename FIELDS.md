@@ -12,6 +12,19 @@ Every YNAB MCP tool that returns a model accepts an optional `exclude_fields` pa
 | `[]` (empty list) | **All fields** are returned. Use this when you need the complete model. |
 | Custom list (e.g. `["foo", "bar"]`) | **Only your list** is excluded. Defaults are ignored. To exclude more than the default, copy the default list, add your extras, and pass that. |
 
+The list reaches nested lists too, at every depth: the categories in `get_month`,
+`list_categories` and the category group tools, the split lines (`subtransactions`) of
+transactions and scheduled transactions, and every list in the plan export
+(`get_plan`), down to the categories inside each month. A nested field name (e.g. `goal_type`, or a split line's
+`category_name`) is left out of every item in that list, and a name both levels share
+(e.g. `note`, `memo`) is left out of both. With no list, each nested item hides its own
+model's defaults (`Category`, `Subtransaction`, `ScheduledSubtransaction` below). `[]`
+returns every field at every level.
+
+A name the reply doesn't have is an error that lists the unknown names and the valid
+ones. Tools that change data check the names before sending anything to YNAB, so a
+typo never leaves a change half reported.
+
 > **Tip for agents**: don't pass `exclude_fields` unless you actually want fields the default hides. The default is tuned to give you the most useful information for the lowest token cost.
 
 ## Per-model field reference
@@ -154,16 +167,13 @@ YNAB-maintained spending, check the group's flag. `get_money_flow` and
 **PlanSummary fields**: `id`, `name`, `last_modified_on`, `first_month`, `last_month`,
 `date_format`, `currency_format`, `accounts`
 
-**PlanDetail fields**: PlanSummary fields plus full nested entity exports (`payees`,
+**PlanDetail fields**: PlanSummary fields plus nested entity exports (`payees`,
 `payee_locations`, `category_groups`, `categories`, `months`, `transactions`,
-`subtransactions`, `scheduled_transactions`, `scheduled_subtransactions`).
+`subtransactions`, `scheduled_transactions`, `scheduled_subtransactions`). Each item in
+those lists hides its own model's defaults (e.g. every transaction hides what
+`Transaction` hides), and `exclude_fields` reaches all of them.
 
 **Default `exclude_fields`**: `["last_modified_on"]`
-
-`PlanDetail` is intentionally a full-export endpoint — its nested lists are NOT
-trimmed by the plan-level default exclude. The nested entities are serialized with
-their own model defaults if you serialize them individually, but when wrapped in
-`PlanDetail` they appear in full.
 
 ### PlanSettings
 

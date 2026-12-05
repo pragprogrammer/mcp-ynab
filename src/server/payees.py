@@ -1,5 +1,6 @@
+from src.models import Payee
 from src.server import _shared
-from src.server._shared import serialize, serialize_list
+from src.server._shared import check_exclude_fields, serialize, serialize_list
 
 
 @_shared.mcp.tool()
@@ -16,7 +17,7 @@ async def list_payees(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     payees = await _shared.cache.get_payees(plan_id)
-    return serialize_list(payees, exclude_fields=exclude_fields)
+    return serialize_list(payees, Payee, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -53,6 +54,7 @@ async def create_payee(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Payee, exclude_fields)
     payee = await _shared.cache.create_payee({"name": name}, plan_id)
     return serialize(payee, exclude_fields=exclude_fields)
 
@@ -75,5 +77,6 @@ async def update_payee(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Payee, exclude_fields)
     payee = await _shared.cache.update_payee(payee_id, {"name": name}, plan_id)
     return serialize(payee, exclude_fields=exclude_fields)

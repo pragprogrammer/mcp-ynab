@@ -1,5 +1,6 @@
+from src.models import ScheduledTransaction
 from src.server import _shared
-from src.server._shared import dollars_to_milliunits, serialize, serialize_list
+from src.server._shared import check_exclude_fields, dollars_to_milliunits, serialize, serialize_list
 
 
 @_shared.mcp.tool()
@@ -16,7 +17,7 @@ async def list_scheduled_transactions(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     transactions = await _shared.cache.get_scheduled_transactions(plan_id)
-    return serialize_list(transactions, exclude_fields=exclude_fields)
+    return serialize_list(transactions, ScheduledTransaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -76,6 +77,7 @@ async def create_scheduled_transaction(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(ScheduledTransaction, exclude_fields)
     scheduled: dict = {
         "account_id": account_id,
         "date": date,
@@ -138,6 +140,7 @@ async def update_scheduled_transaction(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(ScheduledTransaction, exclude_fields)
     scheduled: dict = {
         "account_id": account_id,
         "date": date,
@@ -179,5 +182,6 @@ async def delete_scheduled_transaction(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(ScheduledTransaction, exclude_fields)
     txn = await _shared.cache.delete_scheduled_transaction(scheduled_transaction_id, plan_id)
     return serialize(txn, exclude_fields=exclude_fields)
