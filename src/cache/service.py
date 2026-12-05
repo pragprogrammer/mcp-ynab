@@ -554,6 +554,26 @@ class CacheService:
 
         return list(groups_by_id.values())
 
+    async def find_unknown_category_ids(self, plan_id: str, category_ids: set[str]) -> set[str]:
+        """The ids in category_ids that are not a live category in the plan.
+
+        YNAB accepts an unknown category_id on a write without an error, so
+        writes check here first. A miss refreshes categories once before
+        counting, so a category made in the YNAB app since the last sync is found.
+        """
+        if not category_ids:
+            return set()
+        unknown = category_ids - await self._live_category_ids(plan_id)
+        if unknown:
+            await self.delta.expire(plan_id, ENDPOINT_CATEGORIES)
+            unknown = category_ids - await self._live_category_ids(plan_id)
+        return unknown
+
+    async def _live_category_ids(self, plan_id: str) -> set[str]:
+        groups = await self.get_categories(plan_id)
+        # The delta cache already leaves out deleted records.
+        return {c.id for g in groups for c in g.categories}
+
     async def get_category_for_month(
         self, month: str, category_id: str, plan_id: str
     ) -> Category:

@@ -101,6 +101,9 @@ DB_PATH = "src.server._shared._ensure_db"
 @pytest.fixture
 def mock_cache():
     with patch(CACHE_PATH) as mock, patch(DB_PATH, new_callable=AsyncMock):
+        # Every category these tests name exists. Unknown ids are covered by
+        # tests/features/unknown_category_refused.feature.
+        mock.find_unknown_category_ids = AsyncMock(return_value=set())
         yield mock
 
 

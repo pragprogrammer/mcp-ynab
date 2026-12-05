@@ -3,6 +3,8 @@ import json
 from src.models import HybridTransaction, Transaction
 from src.server import _shared
 from src.server._shared import (
+    category_uses,
+    check_category_ids,
     check_exclude_fields,
     dollars_to_milliunits,
     resolve_month,
@@ -18,6 +20,13 @@ def _prepare_subtransaction(sub: dict) -> dict:
         if sub.get(key) is not None:
             out[key] = sub[key]
     return out
+
+
+def _lookup_label(txn: dict) -> str:
+    """Name a bulk-update entry by the key YNAB looks it up by."""
+    if "id" in txn:
+        return f"transaction {txn['id']}"
+    return f"transaction with import_id {txn['import_id']}"
 
 
 @_shared.mcp.tool()
@@ -294,6 +303,7 @@ async def create_transaction(
     if memo:
         transaction["memo"] = memo
 
+    await check_category_ids(plan_id, category_uses(transaction, "the new transaction"))
     txn = await _shared.cache.create_transaction(transaction, plan_id)
     return serialize(txn, exclude_fields=exclude_fields)
 
@@ -350,6 +360,10 @@ async def create_transactions(
             ]
         prepared.append(txn)
 
+    await check_category_ids(plan_id, [
+        use for i, txn in enumerate(prepared, 1)
+        for use in category_uses(txn, f"transaction {i} of the batch")
+    ])
     txns = await _shared.cache.create_transactions(prepared, plan_id)
     return serialize_list(txns, Transaction, exclude_fields=exclude_fields)
 
@@ -423,6 +437,7 @@ async def update_transaction(
             _prepare_subtransaction(sub) for sub in subtransactions
         ]
 
+    await check_category_ids(plan_id, category_uses(transaction, f"transaction {transaction_id}"))
     txn = await _shared.cache.update_transaction(transaction_id, transaction, plan_id)
     return serialize(txn, exclude_fields=exclude_fields)
 
@@ -525,5 +540,9 @@ async def update_transactions(
             ]
         prepared.append(txn)
 
+    await check_category_ids(plan_id, [
+        use for txn in prepared
+        for use in category_uses(txn, _lookup_label(txn))
+    ])
     txns = await _shared.cache.update_transactions(prepared, plan_id)
     return serialize_list(txns, Transaction, exclude_fields=exclude_fields)

@@ -233,6 +233,39 @@ async def _ensure_db():
 CACHE_DB_ERROR = "Local cache error: could not read or write the cache database"
 
 
+class UnknownCategoryError(ValueError):
+    """A write named a category_id that is not a live category in the plan."""
+
+    def __init__(self, unknown: list[dict[str, str]]):
+        self.unknown = unknown
+        named = "; ".join(f"{u['category_id']} (used by {u['used_by']})" for u in unknown)
+        super().__init__(
+            f"Unknown category_id: {named}. No category with that id exists in this plan, "
+            "or it was deleted. Nothing was sent to YNAB; use list_categories for valid ids."
+        )
+
+
+def category_uses(txn: dict, label: str) -> list[tuple[str | None, str]]:
+    """Each category_id a transaction payload names, with where it is used."""
+    uses = [(txn.get("category_id"), label)]
+    for i, sub in enumerate(txn.get("subtransactions") or [], 1):
+        uses.append((sub.get("category_id"), f"subtransaction {i} of {label}"))
+    return uses
+
+
+async def check_category_ids(plan_id: str, uses: list[tuple[str | None, str]]) -> None:
+    """Raise UnknownCategoryError if any category_id in uses is not a live category.
+
+    Call before a write: YNAB answers success to an unknown category_id, saving a
+    new transaction as Uncategorized and leaving an updated one as it was.
+    """
+    unknown = await cache.find_unknown_category_ids(plan_id, {cid for cid, _ in uses if cid})
+    if unknown:
+        raise UnknownCategoryError(
+            [{"category_id": cid, "used_by": where} for cid, where in uses if cid in unknown]
+        )
+
+
 def error_details(e: Exception) -> dict:
     """Describe an error as the dict tools return for it."""
     if isinstance(e, YNABError):
@@ -246,11 +279,13 @@ def error_details(e: Exception) -> dict:
         return {"error": CACHE_DB_ERROR}
     if isinstance(e, UnknownFieldsError):
         return {"error": str(e), "unknown_fields": e.unknown, "valid_fields": e.valid}
+    if isinstance(e, UnknownCategoryError):
+        return {"error": str(e), "unknown_categories": e.unknown}
     return {"error": f"{type(e).__name__}: {e}"}
 
 
 def handle_errors(func):
-    """Decorator that catches YNAB, HTTP, cache database and exclude_fields errors and returns friendly messages."""
+    """Decorator that catches YNAB, HTTP, cache database, exclude_fields and unknown category errors and returns friendly messages."""
 
     @wraps(func)
     async def wrapper(*args, **kwargs):
@@ -258,7 +293,8 @@ def handle_errors(func):
             await _ensure_db()
             return await func(*args, **kwargs)
         except (
-            YNABError, httpx.HTTPStatusError, httpx.RequestError, DBAPIError, UnknownFieldsError,
+            YNABError, httpx.HTTPStatusError, httpx.RequestError, DBAPIError,
+            UnknownFieldsError, UnknownCategoryError,
         ) as e:
             return json.dumps(error_details(e))
 
