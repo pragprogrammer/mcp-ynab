@@ -30,7 +30,6 @@ class Settings(BaseSettings):
 
     # TTL for non-delta endpoints (seconds)
     ttl_budgets: int = 300
-    ttl_scheduled_transactions: int = 300
     ttl_month_detail: int = 120
     ttl_single_entity: int = 60
 
