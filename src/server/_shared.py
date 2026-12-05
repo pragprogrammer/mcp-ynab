@@ -96,13 +96,65 @@ def resolve_month(month: str) -> str:
     return month
 
 
-# Nested default excludes: when a parent model contains a list of nested models,
-# the nested model's default excludes need to be applied explicitly because
-# Pydantic's model_dump(exclude=set) only handles top-level fields.
-NESTED_DEFAULT_EXCLUDES: dict[type[YNABBaseModel], dict[str, type[YNABBaseModel]]] = {
+# Lists of nested models that exclude_fields reaches. Pydantic's
+# model_dump(exclude=set) only handles top-level fields, so names belonging to
+# a nested model are routed to it explicitly. Nesting can go deeper: the plan
+# export holds months, which hold categories.
+NESTED_MODELS: dict[type[YNABBaseModel], dict[str, type[YNABBaseModel]]] = {
     CategoryGroup: {"categories": Category},
     MonthDetail: {"categories": Category},
+    PlanDetail: {
+        "accounts": Account,
+        "payees": Payee,
+        "payee_locations": PayeeLocation,
+        "category_groups": CategoryGroup,
+        "categories": Category,
+        "months": MonthDetail,
+        "transactions": Transaction,
+        "subtransactions": Subtransaction,
+        "scheduled_transactions": ScheduledTransaction,
+        "scheduled_subtransactions": ScheduledSubtransaction,
+    },
+    PlanSummary: {"accounts": Account},
+    ScheduledTransaction: {"subtransactions": ScheduledSubtransaction},
+    Transaction: {"subtransactions": Subtransaction},
 }
+
+
+def _field_names(model_class: type[YNABBaseModel]) -> set[str]:
+    """Every field name in a model_class reply, at every nesting level."""
+    names = set(model_class.model_fields)
+    for nested_class in NESTED_MODELS.get(model_class, {}).values():
+        names |= _field_names(nested_class)
+    return names
+
+
+class UnknownFieldsError(ValueError):
+    """exclude_fields named a field the reply doesn't have."""
+
+    def __init__(self, unknown: list[str], valid: list[str]):
+        self.unknown = unknown
+        self.valid = valid
+        super().__init__(
+            f"Unknown field name(s) in exclude_fields: {', '.join(unknown)}. "
+            f"Valid names: {', '.join(valid)}"
+        )
+
+
+def check_exclude_fields(
+    model_class: type[YNABBaseModel], exclude_fields: list[str] | None
+) -> None:
+    """Raise UnknownFieldsError if exclude_fields names a field model_class's reply lacks.
+
+    Write tools call this before writing: the reply is built after YNAB has
+    saved the change, too late to refuse it.
+    """
+    if not exclude_fields:
+        return
+    valid = _field_names(model_class)
+    unknown = sorted(set(exclude_fields) - valid)
+    if unknown:
+        raise UnknownFieldsError(unknown, sorted(valid))
 
 
 def _resolve_exclude(
@@ -110,24 +162,35 @@ def _resolve_exclude(
 ) -> set[str] | dict[str, object]:
     """Pick the exclude for a model.
 
-    Top-level uses the caller's exclude_fields if provided, otherwise the model
-    default. Nested defaults (per NESTED_DEFAULT_EXCLUDES) always apply so the
-    nested-model defaults aren't dropped when a caller customizes top-level.
+    None: the model's default, and each nested model's own default, at every
+    level (FIELDS.md). A list (empty included) replaces every default. Each name
+    applies to every level that has it.
     """
+    if exclude_fields is not None:
+        check_exclude_fields(model_class, exclude_fields)
+    return _exclude_for(model_class, exclude_fields)
+
+
+def _exclude_for(
+    model_class: type[YNABBaseModel], exclude_fields: list[str] | None
+) -> set[str] | dict[str, object]:
     if exclude_fields is None:
         top_level: set[str] = DEFAULT_EXCLUDES.get(model_class, set())
     else:
-        top_level = set(exclude_fields)
+        top_level = set(exclude_fields) & set(model_class.model_fields)
 
-    nested = NESTED_DEFAULT_EXCLUDES.get(model_class)
+    nested = NESTED_MODELS.get(model_class, {})
     if not nested:
         return top_level
 
     exclude: dict[str, object] = {f: True for f in top_level}
     for field_name, nested_class in nested.items():
-        nested_default = DEFAULT_EXCLUDES.get(nested_class, set())
-        if nested_default:
-            exclude[field_name] = {"__all__": nested_default}
+        # A nested list excluded whole needs no per-item exclude.
+        if field_name in exclude:
+            continue
+        item_exclude = _exclude_for(nested_class, exclude_fields)
+        if item_exclude:
+            exclude[field_name] = {"__all__": item_exclude}
     return exclude
 
 
@@ -143,15 +206,17 @@ def serialize(model, *, exclude_fields: list[str] | None = None) -> str:
     )
 
 
-def serialize_list(models, *, exclude_fields: list[str] | None = None) -> str:
-    """Serialize a list of Pydantic models to a JSON string.
+def serialize_list(
+    models, model_class: type[YNABBaseModel], *, exclude_fields: list[str] | None = None
+) -> str:
+    """Serialize a list of model_class models to a JSON string.
 
     By default, excludes the model's standard noisy/rarely-used fields. Pass
     `exclude_fields=[]` to return all fields, or a custom list to override.
+    model_class is given, not read off the first item, so exclude_fields is
+    checked even when the list is empty.
     """
-    if not models:
-        return "[]"
-    exclude = _resolve_exclude(type(models[0]), exclude_fields)
+    exclude = _resolve_exclude(model_class, exclude_fields)
     return json.dumps(
         [m.model_dump(by_alias=True, mode="json", exclude=exclude) for m in models],
         indent=2,
@@ -179,18 +244,22 @@ def error_details(e: Exception) -> dict:
     if isinstance(e, DBAPIError):
         # SQLAlchemy's text carries the SQL and driver detail; keep it out.
         return {"error": CACHE_DB_ERROR}
+    if isinstance(e, UnknownFieldsError):
+        return {"error": str(e), "unknown_fields": e.unknown, "valid_fields": e.valid}
     return {"error": f"{type(e).__name__}: {e}"}
 
 
 def handle_errors(func):
-    """Decorator that catches YNAB, HTTP and cache database errors and returns friendly messages."""
+    """Decorator that catches YNAB, HTTP, cache database and exclude_fields errors and returns friendly messages."""
 
     @wraps(func)
     async def wrapper(*args, **kwargs):
         try:
             await _ensure_db()
             return await func(*args, **kwargs)
-        except (YNABError, httpx.HTTPStatusError, httpx.RequestError, DBAPIError) as e:
+        except (
+            YNABError, httpx.HTTPStatusError, httpx.RequestError, DBAPIError, UnknownFieldsError,
+        ) as e:
             return json.dumps(error_details(e))
 
     return wrapper

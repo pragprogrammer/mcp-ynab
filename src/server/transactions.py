@@ -1,7 +1,14 @@
 import json
 
+from src.models import HybridTransaction, Transaction
 from src.server import _shared
-from src.server._shared import dollars_to_milliunits, resolve_month, serialize, serialize_list
+from src.server._shared import (
+    check_exclude_fields,
+    dollars_to_milliunits,
+    resolve_month,
+    serialize,
+    serialize_list,
+)
 
 
 def _prepare_subtransaction(sub: dict) -> dict:
@@ -32,7 +39,7 @@ async def list_transactions(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     transactions = await _shared.cache.get_transactions(plan_id, since_date, type)
-    return serialize_list(transactions, exclude_fields=exclude_fields)
+    return serialize_list(transactions, Transaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -78,7 +85,7 @@ async def get_transactions_by_account(
     transactions = await _shared.cache.get_transactions_by_account(
         account_id, plan_id, since_date, type
     )
-    return serialize_list(transactions, exclude_fields=exclude_fields)
+    return serialize_list(transactions, Transaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -108,7 +115,7 @@ async def get_transactions_by_category(
     transactions = await _shared.cache.get_transactions_by_category(
         category_id, plan_id, since_date, type
     )
-    return serialize_list(transactions, exclude_fields=exclude_fields)
+    return serialize_list(transactions, HybridTransaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -135,7 +142,7 @@ async def get_transactions_by_month(
     transactions = await _shared.cache.get_transactions_by_month(
         resolve_month(month), plan_id, since_date, type
     )
-    return serialize_list(transactions, exclude_fields=exclude_fields)
+    return serialize_list(transactions, Transaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -165,7 +172,7 @@ async def get_transactions_by_payee(
     transactions = await _shared.cache.get_transactions_by_payee(
         payee_id, plan_id, since_date, type
     )
-    return serialize_list(transactions, exclude_fields=exclude_fields)
+    return serialize_list(transactions, HybridTransaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -221,7 +228,7 @@ async def search_transactions(
 
         matches.append(t)
 
-    return serialize_list(matches, exclude_fields=exclude_fields)
+    return serialize_list(matches, Transaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -262,6 +269,7 @@ async def create_transaction(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Transaction, exclude_fields)
     transaction: dict = {
         "account_id": account_id,
         "date": date,
@@ -323,6 +331,7 @@ async def create_transactions(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Transaction, exclude_fields)
     prepared = []
     for txn_input in transactions:
         txn: dict = {
@@ -342,7 +351,7 @@ async def create_transactions(
         prepared.append(txn)
 
     txns = await _shared.cache.create_transactions(prepared, plan_id)
-    return serialize_list(txns, exclude_fields=exclude_fields)
+    return serialize_list(txns, Transaction, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -387,6 +396,7 @@ async def update_transaction(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Transaction, exclude_fields)
     transaction: dict = {}
     if account_id is not None:
         transaction["account_id"] = account_id
@@ -433,6 +443,7 @@ async def delete_transaction(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Transaction, exclude_fields)
     txn = await _shared.cache.delete_transaction(transaction_id, plan_id)
     return serialize(txn, exclude_fields=exclude_fields)
 
@@ -489,6 +500,7 @@ async def update_transactions(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Transaction, exclude_fields)
     prepared = []
     for txn_input in transactions:
         if "id" not in txn_input and "import_id" not in txn_input:
@@ -514,4 +526,4 @@ async def update_transactions(
         prepared.append(txn)
 
     txns = await _shared.cache.update_transactions(prepared, plan_id)
-    return serialize_list(txns, exclude_fields=exclude_fields)
+    return serialize_list(txns, Transaction, exclude_fields=exclude_fields)

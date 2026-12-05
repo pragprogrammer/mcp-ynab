@@ -1,5 +1,6 @@
+from src.models import Account
 from src.server import _shared
-from src.server._shared import dollars_to_milliunits, serialize, serialize_list
+from src.server._shared import check_exclude_fields, dollars_to_milliunits, serialize, serialize_list
 
 
 @_shared.mcp.tool()
@@ -16,7 +17,7 @@ async def list_accounts(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     accounts = await _shared.cache.get_accounts(plan_id)
-    return serialize_list(accounts, exclude_fields=exclude_fields)
+    return serialize_list(accounts, Account, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -39,6 +40,7 @@ async def create_account(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Account, exclude_fields)
     account = {
         "name": name,
         "type": type,

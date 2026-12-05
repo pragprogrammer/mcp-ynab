@@ -1,9 +1,10 @@
 import json
 
-from src.models.category import Category
+from src.models.category import Category, CategoryGroup
 from src.models.common import milliunits_to_dollars
 from src.server import _shared
 from src.server._shared import (
+    check_exclude_fields,
     dollars_to_milliunits,
     error_details,
     resolve_month,
@@ -32,7 +33,7 @@ async def list_categories(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     groups = await _shared.cache.get_categories(plan_id)
-    return serialize_list(groups, exclude_fields=exclude_fields)
+    return serialize_list(groups, CategoryGroup, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
@@ -79,6 +80,7 @@ async def create_category(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Category, exclude_fields)
     category: dict = {
         "category_group_id": category_group_id,
         "name": name,
@@ -120,6 +122,7 @@ async def update_category(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Category, exclude_fields)
     category: dict = {}
     if name is not None:
         category["name"] = name
@@ -152,6 +155,7 @@ async def create_category_group(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(CategoryGroup, exclude_fields)
     group = await _shared.cache.create_category_group({"name": name}, plan_id)
     return serialize(group, exclude_fields=exclude_fields)
 
@@ -174,6 +178,7 @@ async def update_category_group(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(CategoryGroup, exclude_fields)
     group = await _shared.cache.update_category_group(
         category_group_id, {"name": name}, plan_id
     )
@@ -224,6 +229,7 @@ async def update_category_for_month(
             If omitted, the model's default exclude list is used (see FIELDS.md).
             Pass [] to return all fields. Pass a custom list to override the default.
     """
+    check_exclude_fields(Category, exclude_fields)
     cat = await _shared.cache.update_category_for_month(
         resolve_month(month), category_id, dollars_to_milliunits(budgeted), plan_id
     )

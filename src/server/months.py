@@ -1,3 +1,4 @@
+from src.models import MonthSummary
 from src.server import _shared
 from src.server._shared import resolve_month, serialize, serialize_list
 
@@ -16,7 +17,7 @@ async def list_months(
             Pass [] to return all fields. Pass a custom list to override the default.
     """
     months = await _shared.cache.get_months(plan_id)
-    return serialize_list(months, exclude_fields=exclude_fields)
+    return serialize_list(months, MonthSummary, exclude_fields=exclude_fields)
 
 
 @_shared.mcp.tool()
