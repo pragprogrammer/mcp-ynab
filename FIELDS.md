@@ -187,6 +187,19 @@ those lists hides its own model's defaults (e.g. every transaction hides what
 
 **Default `exclude_fields`**: `[]`
 
+### ServerInfo
+
+Returned by `get_server_info`. Describes this server, not YNAB data.
+
+**All fields**: `name`, `version`, `cache`
+
+`cache` holds `cache_db_path`, `ttl_budgets`,
+`ttl_month_detail`, `ttl_single_entity` and `delta_min_interval`. Times are in seconds,
+and each name matches the setting (environment variable) that changes it. The API key
+is never included.
+
+**Default `exclude_fields`**: `[]`
+
 ## Examples
 
 ### Get an account with all fields including debt info

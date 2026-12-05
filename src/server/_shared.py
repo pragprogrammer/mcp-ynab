@@ -41,6 +41,7 @@ from src.models.transaction import (
     Subtransaction,
     Transaction,
 )
+from src.models.server_info import SERVER_INFO_DEFAULT_EXCLUDE, ServerInfo
 from src.models.user import User
 from src.ynab_client import YNABClient, YNABError
 
@@ -75,6 +76,7 @@ DEFAULT_EXCLUDES: dict[type[YNABBaseModel], set[str]] = {
     PlanSummary: PLAN_DEFAULT_EXCLUDE,
     ScheduledSubtransaction: SCHEDULED_SUBTRANSACTION_DEFAULT_EXCLUDE,
     ScheduledTransaction: SCHEDULED_TRANSACTION_DEFAULT_EXCLUDE,
+    ServerInfo: SERVER_INFO_DEFAULT_EXCLUDE,
     Subtransaction: SUBTRANSACTION_DEFAULT_EXCLUDE,
     Transaction: TRANSACTION_DEFAULT_EXCLUDE,
     User: set(),
