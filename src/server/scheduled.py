@@ -1,6 +1,12 @@
 from src.models import ScheduledTransaction
 from src.server import _shared
-from src.server._shared import check_exclude_fields, dollars_to_milliunits, serialize, serialize_list
+from src.server._shared import (
+    check_category_ids,
+    check_exclude_fields,
+    dollars_to_milliunits,
+    serialize,
+    serialize_list,
+)
 
 
 @_shared.mcp.tool()
@@ -97,6 +103,7 @@ async def create_scheduled_transaction(
     if frequency is not None:
         scheduled["frequency"] = frequency
 
+    await check_category_ids(plan_id, [(category_id, "the new scheduled transaction")])
     txn = await _shared.cache.create_scheduled_transaction(scheduled, plan_id)
     return serialize(txn, exclude_fields=exclude_fields)
 
@@ -160,6 +167,9 @@ async def update_scheduled_transaction(
     if frequency is not None:
         scheduled["frequency"] = frequency
 
+    await check_category_ids(
+        plan_id, [(category_id, f"scheduled transaction {scheduled_transaction_id}")]
+    )
     txn = await _shared.cache.update_scheduled_transaction(
         scheduled_transaction_id, scheduled, plan_id
     )
