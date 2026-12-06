@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from src.ynab_client import YNABClient, YNABError
+from src.ynab_client import InvalidIdError, YNABClient, YNABError
 
 
 @pytest.fixture
@@ -409,3 +409,50 @@ class TestGetUser:
         await client.get_user()
         url = client._client.get.call_args[0][0]
         assert url == "/user"
+
+
+# ── Path Ids ──────────────────────────────────────────────────
+
+
+class TestPathIds:
+    """Every request path is built from checked segments, so an id can't change the endpoint."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", [
+        lambda c: c.get_plan(".."),
+        lambda c: c.get_account("../../../user", "plan-1"),
+        lambda c: c.create_account({"name": "x"}, "plan-1/../plan-2"),
+        lambda c: c.update_transaction("txn-1?x=1", {"memo": "x"}, "plan-1"),
+        lambda c: c.update_transactions([{"id": "txn-1"}], "."),
+        lambda c: c.delete_transaction("../accounts/acct-9", "plan-1"),
+    ], ids=["get", "get-two-ids", "post", "put", "patch", "delete"])
+    async def test_bad_segment_is_refused_and_nothing_sent(self, call):
+        sent = []
+        client = YNABClient(api_key="test-key")
+        client._client._transport = httpx.MockTransport(
+            lambda request: sent.append(request) or httpx.Response(200, json={"data": {}})
+        )
+        with pytest.raises(InvalidIdError):
+            await call(client)
+        assert sent == []
+
+    def test_every_request_goes_through_path(self):
+        """No client code sends a request with a path it built itself."""
+        import ast
+        import inspect
+
+        import src.ynab_client as module
+
+        tree = ast.parse(inspect.getsource(module))
+        sends = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"get", "post", "put", "patch", "delete", "request", "send", "stream"}
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "_client"
+        ]
+        assert len(sends) == 5
+        for node in sends:
+            first = node.args[0]
+            assert isinstance(first, ast.Call) and getattr(first.func, "id", None) == "_path", ast.unparse(node)

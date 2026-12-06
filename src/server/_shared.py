@@ -1,3 +1,4 @@
+import inspect
 import json
 import sys
 from datetime import date
@@ -43,7 +44,7 @@ from src.models.transaction import (
 )
 from src.models.server_info import SERVER_INFO_DEFAULT_EXCLUDE, ServerInfo
 from src.models.user import User
-from src.ynab_client import YNABClient, YNABError
+from src.ynab_client import InvalidIdError, YNABClient, YNABError, check_id
 
 try:
     settings = Settings()  # type: ignore[call-arg]
@@ -283,20 +284,35 @@ def error_details(e: Exception) -> dict:
         return {"error": str(e), "unknown_fields": e.unknown, "valid_fields": e.valid}
     if isinstance(e, UnknownCategoryError):
         return {"error": str(e), "unknown_categories": e.unknown}
+    if isinstance(e, InvalidIdError):
+        return {"error": str(e)}
     return {"error": f"{type(e).__name__}: {e}"}
 
 
+# Tool parameters that hold a YNAB id or month. Checked on every tool before it
+# runs, so a bad one is refused before even a cache read asks YNAB for a list.
+# import_id is not here: it is free text YNAB stores, never part of a URL.
+ID_PARAMS = {
+    "plan_id", "account_id", "category_id", "category_group_id", "payee_id",
+    "payee_location_id", "scheduled_transaction_id", "transaction_id", "month",
+}
+
+
 def handle_errors(func):
-    """Decorator that catches YNAB, HTTP, cache database, exclude_fields and unknown category errors and returns friendly messages."""
+    """Decorator that checks id arguments, then catches YNAB, HTTP, cache database, exclude_fields, unknown category and invalid id errors and returns friendly messages."""
+    signature = inspect.signature(func)
 
     @wraps(func)
     async def wrapper(*args, **kwargs):
         try:
+            for name, value in signature.bind_partial(*args, **kwargs).arguments.items():
+                if name in ID_PARAMS and value is not None:
+                    check_id(value, name)
             await _ensure_db()
             return await func(*args, **kwargs)
         except (
             YNABError, httpx.HTTPStatusError, httpx.RequestError, DBAPIError,
-            UnknownFieldsError, UnknownCategoryError,
+            UnknownFieldsError, UnknownCategoryError, InvalidIdError,
         ) as e:
             return json.dumps(error_details(e))
 
